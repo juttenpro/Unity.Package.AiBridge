@@ -229,7 +229,8 @@ namespace Tsc.AIBridge.Tests.Editor
 
         // ---------- OGG byte-builder with real Opus packets ----------
 
-        private static byte[] BuildRealOpusOggStream(int frameCount, int framesPerPage)
+        // internal: AudioStreamProcessorStopDuringPrimingTests feeds the same real OGG/Opus bytes.
+        internal static byte[] BuildRealOpusOggStream(int frameCount, int framesPerPage)
         {
             var opusPackets = EncodeOpusFrames(frameCount);
 

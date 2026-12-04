@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.29.2] - 2026-12-04
+
+### Fixed
+- **An NPC stopped during its priming window speaks the next sentence again.** A stop that hits a stream before playback is reported (the first 250 ms: NpcAudioPlayer's Replace mode or StopAllAudio, a terminated reaction, `RequestShutdown`) raises no `OnPlaybackInterrupted`, on purpose, so `NpcClientBase` never closed the `AudioStreamProcessor`'s stream. Every next `StartAudioStream` returned "already active", never reached `StartStream`, and the player kept its forced stop: no audio and no lipsync for the rest of the lesson (VR Agressietraining, a TriggeredReaction with play mode Replace). `AudioStreamProcessor` now closes such a stream itself (no flush, decoder reset, a warning) when the next stream starts or a chunk arrives, and drops the rest of the stopped sentence (counted in `DroppedBytesAfterStreamEnd`, reason "stream was stopped") instead of queuing it in a silent player, where it opened a turn nobody heard. No player events change: a sentence that never reported playback still reports no end. `IsStreamingAudio` is unchanged, so `NpcClientBase`'s safety-net defer still sees its stream open.
+- Tests (`Tests/Editor/AudioStreamProcessorStopDuringPrimingTests`): after a stop in the priming window the next sentence reaches the player, is audible and opens a new utterance; the stopped sentence raises no turn events and its remaining chunks are dropped and counted; a safety-net stop with the defer re-arm still keeps late chunks.
+
 ## [5.29.1] - 2026-11-24
 
 ### Fixed

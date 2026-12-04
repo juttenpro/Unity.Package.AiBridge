@@ -413,6 +413,34 @@ namespace Tsc.AIBridge.Audio.Processing
         
         
         /// <summary>
+        /// True when this processor still has a stream open that its player has already stopped.
+        /// </summary>
+        /// <remarks>
+        /// Callers stop the player directly (NpcAudioPlayer's Replace mode and StopAllAudio, a terminated
+        /// reaction, RequestShutdown). A stop after OnPlaybackStarted raises OnPlaybackInterrupted, and
+        /// NpcClientBase's teardown then closes this stream. A stop inside the 250 ms priming window raises
+        /// nothing, on purpose (no turn was opened, so none may be closed), so nothing told this processor.
+        /// The stream stayed open here: the next StartAudioStream returned "already active", the player kept
+        /// its forced stop and the NPC was silent for the rest of the lesson (VR Agressietraining, 2026-12).
+        /// Not folded into <see cref="IsStreamingAudio"/>: NpcClientBase reads that inside the player's own
+        /// stop (safety-net defer), where the player is closed for a moment while the stream must stay open.
+        /// </remarks>
+        private bool IsOpenStreamStoppedByPlayer =>
+            _isStreamingAudio && _audioPlayer != null && !_audioPlayer.IsStreamActive;
+
+        /// <summary>
+        /// Closes a stream the player has already stopped, without flushing (its audio was cut off) and without
+        /// stopping the player again (no second stop, no events). Caller holds <see cref="_streamLock"/>.
+        /// </summary>
+        private void CloseStreamStoppedByPlayer()
+        {
+            _isStreamingAudio = false;
+            _opusStreamDecoder?.Reset();
+            Debug.LogWarning("[AudioStreamProcessor] The player was stopped before its playback started (an interrupt " +
+                             "in the priming window): the audio stream is closed here, so the next one starts clean.");
+        }
+
+        /// <summary>
         /// Start streaming received audio
         /// </summary>
         public void StartAudioStream(bool isOpus, int sampleRate = 48000)
@@ -427,6 +455,9 @@ namespace Tsc.AIBridge.Audio.Processing
 
             lock (_streamLock)
             {
+                if (IsOpenStreamStoppedByPlayer)
+                    CloseStreamStoppedByPlayer();
+
                 if (_isStreamingAudio)
                 {
                     if (_isVerboseLogging)
@@ -513,6 +544,11 @@ namespace Tsc.AIBridge.Audio.Processing
 
             lock (_streamLock)
             {
+                // The rest of a stream the player stopped in its priming window: dropped (and counted) below,
+                // instead of filling a player that outputs silence and opening a turn nobody hears.
+                if (IsOpenStreamStoppedByPlayer)
+                    CloseStreamStoppedByPlayer();
+
                 if (!_isStreamingAudio)
                 {
                     // Robust late-chunk handling. In production, the safety-net timeout in
@@ -547,6 +583,7 @@ namespace Tsc.AIBridge.Audio.Processing
                         DroppedBytesAfterStreamEnd += audioData.Length;
                         var reason = !_isOpusStream ? "non-opus stream"
                                      : !playerCanResume ? "player pipeline shut down"
+                                     : _lastEndAudioStreamTime == DateTime.MinValue ? "stream was stopped (interrupted), not ended"
                                      : "outside resume window";
                         Debug.LogWarning($"[AudioStreamProcessor] Dropped {audioData.Length} bytes after stream end " +
                                          $"(total dropped this turn: {DroppedBytesAfterStreamEnd}). Reason: {reason}.");
