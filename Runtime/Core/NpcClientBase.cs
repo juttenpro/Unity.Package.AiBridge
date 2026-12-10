@@ -95,7 +95,7 @@ namespace Tsc.AIBridge.Core
         /// <summary>
         /// Get the NPC's unique identifier
         /// </summary>
-        public virtual string NpcId => gameObject.GetInstanceID().ToString();
+        public virtual string NpcId => gameObject.GetEntityId().ToString();
 
         /// <summary>
         /// Stop any ongoing audio playback
