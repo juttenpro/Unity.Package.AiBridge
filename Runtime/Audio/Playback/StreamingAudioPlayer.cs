@@ -192,7 +192,20 @@ namespace Tsc.AIBridge.Audio.Playback
         /// </summary>
         public void MarkServerStreamEnd()
         {
-            _serverStreamEnd = true;
+            lock (_stateLock)
+            {
+                _serverStreamEnd = true;
+
+                // A reply shorter than the start threshold never reaches it: "Hey!" came as 0.16 s of audio against
+                // the 0.25 s priming buffer, so nothing played, no lipsync, no ReactionStarted, and auto-complete
+                // waited for a start that never came (Placebo, 2026-12-03). No more audio will come for this turn:
+                // what is buffered is the whole reply, so play it.
+                if (!_isPlaybackStarted && !_forceStop && _audioBuffer.Count > 0)
+                {
+                    StartPlayback();
+                    _isPrimingBuffer = false;
+                }
+            }
             if (enableVerboseLogging)
             {
                 Debug.Log($"[{_cachedGameObjectName}] Server signalled end-of-audio-stream");

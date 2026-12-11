@@ -4,6 +4,12 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.29.4] - 2026-12-11
+
+### Fixed
+- **A reply shorter than the playback start threshold is played.** The first stream of a player waits for 0.25 s of audio (the priming buffer) before it starts. A very short reply never got there: "Hey!" came from Cartesia as 0.16 s of audio, so nothing played, no lipsync, no `OnPlaybackStarted`/ReactionStarted, and auto-complete waited for a start that never came (Placebo, 2026-12-03; the backend log shows the audio was sent). `StreamingAudioPlayer.MarkServerStreamEnd` (the orchestrator's AudioStreamEnd) now starts playback when audio is buffered and playback has not started; no more audio comes for that turn. Not after a stop (`_forceStop`), and never a second start.
+- Tests (`Tests/Editor/StreamingAudioPlayerShortReplyTests`): a 0.16 s reply starts at the server end; no audio starts nothing; a reply that already plays gets no second start; a reply stopped in the priming window does not start.
+
 ## [5.29.3] - 2026-12-10
 
 ### Fixed
