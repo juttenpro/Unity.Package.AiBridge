@@ -468,6 +468,9 @@ namespace Tsc.AIBridge.Audio.Processing
                 _isStreamingAudio = true;
                 _isOpusStream = isOpus;
 
+                // A new stream during a pause: what was queued belongs to the stream before it.
+                DropAudioQueuedDuringPause("a new stream started");
+
                 // Reset per-turn observability counter. Late-chunk drops from a previous turn
                 // should not bleed into the current turn's reporting.
                 DroppedBytesAfterStreamEnd = 0;
@@ -635,6 +638,8 @@ namespace Tsc.AIBridge.Audio.Processing
         /// </summary>
         public void EndAudioStream()
         {
+            DropAudioQueuedDuringPause("the stream ended");
+
             lock (_streamLock)
             {
                 if (!_isStreamingAudio)
@@ -715,6 +720,7 @@ namespace Tsc.AIBridge.Audio.Processing
                 Debug.Log($"[AudioStreamProcessor] StopAllAudio called - Session: {_currentSession}, Streaming: {_isStreamingAudio}");
             
             StopEncoding();
+            DropAudioQueuedDuringPause("all audio was stopped");
             
             // CRITICAL: Don't call EndAudioStream() as it flushes remaining audio
             // Instead, directly stop the stream without flushing
@@ -793,6 +799,25 @@ namespace Tsc.AIBridge.Audio.Processing
         private void HandlePlaybackComplete()
         {
             OnPlaybackComplete?.Invoke();
+        }
+
+        /// <summary>
+        /// The Opus queued during a pause belongs to the stream that was open then. Once that stream is ended or
+        /// stopped (a ReactionTerminator or a scene switch while the coach is open), or a new stream starts, the
+        /// resume must not play it: within ResumeWindowSeconds it would re-open the stopped turn as late chunks, and
+        /// in a new stream it would be decoded as that stream's audio. No lock: ConcurrentQueue.
+        /// </summary>
+        private void DropAudioQueuedDuringPause(string why)
+        {
+            var dropped = 0;
+            while (_pausedOpusQueue.TryDequeue(out var opusData))
+            {
+                DroppedBytesAfterStreamEnd += opusData.Length;
+                dropped++;
+            }
+
+            if (dropped > 0)
+                Debug.Log($"[AudioStreamProcessor] Dropped {dropped} Opus chunks queued during the pause: {why}.");
         }
 
         /// <summary>

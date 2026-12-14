@@ -199,12 +199,10 @@ namespace Tsc.AIBridge.Audio.Playback
                 // A reply shorter than the start threshold never reaches it: "Hey!" came as 0.16 s of audio against
                 // the 0.25 s priming buffer, so nothing played, no lipsync, no ReactionStarted, and auto-complete
                 // waited for a start that never came (Placebo, 2026-12-03). No more audio will come for this turn:
-                // what is buffered is the whole reply, so play it.
-                if (!_isPlaybackStarted && !_forceStop && _audioBuffer.Count > 0)
-                {
-                    StartPlayback();
-                    _isPrimingBuffer = false;
-                }
+                // what is buffered is the whole reply, so play it. Not while paused: the start (OnPlaybackStarted,
+                // ReactionStarted, lipsync) waits for the resume, see ResumePlayback.
+                if (!_isPaused)
+                    StartBufferedReplyAfterServerEnd();
             }
             if (enableVerboseLogging)
             {
@@ -213,14 +211,22 @@ namespace Tsc.AIBridge.Audio.Playback
         }
 
         /// <summary>
-        /// Pure decision function for "should playback finalize now?". All inputs are passed in
-        /// so the function is testable without driving the Update loop or mutating private state.
+        /// Decision function for "should playback finalize now?". The inputs are passed in so the
+        /// function is testable without driving the Update loop; it reads only the pause state itself.
+        /// Never while paused.
         /// Primary path: server signalled end + buffer drained → complete.
         /// Fallback path: no signal but buffer has been empty longer than the safety-net timeout
         /// → complete (handles the rare server-crash case).
         /// </summary>
         public bool EvaluateAutoComplete(bool isPlaybackStarted, bool bufferEmpty, float timeSinceLastData)
         {
+            // A paused turn is not over. During a training pause the rest of the reply waits in the decoder
+            // queue, so the buffer can be empty while the server has already ended the stream. Closing the turn
+            // here dropped that rest after a long pause, outside the late-chunk window (Bedrijfsartsen,
+            // 2026-12-11: Esra stopped mid-sentence after the coach closed).
+            if (_isPaused)
+                return false;
+
             if (!isPlaybackStarted || !bufferEmpty)
             {
                 return false;
@@ -932,6 +938,11 @@ namespace Tsc.AIBridge.Audio.Playback
                     bufferThreshold = _minBufferSamples;
                 }
 
+                // The server already ended this turn: the audio queued in the decoder during a pause arrives after the
+                // resume, and it is the rest of a complete reply, so it plays without waiting for the threshold.
+                if (_serverStreamEnd && !_isPaused)
+                    StartBufferedReplyAfterServerEnd();
+
                 // Start playback if we have enough buffered
                 if (!_isPlaybackStarted && _audioBuffer.Count >= bufferThreshold)
                 {
@@ -1021,6 +1032,10 @@ namespace Tsc.AIBridge.Audio.Playback
             if (_pipelineState != AudioPipelineState.ShuttingDown)
             {
                 _pipelineState = AudioPipelineState.Idle;
+
+                // Stopped during a pause: the resume must restore Idle, not the Streaming from before the pause.
+                if (_isPaused)
+                    _stateBeforePause = AudioPipelineState.Idle;
             }
 
             _isStreamActive = false;
@@ -1238,6 +1253,13 @@ namespace Tsc.AIBridge.Audio.Playback
                 _pipelineState = _stateBeforePause;
                 _isPaused = false;
 
+                // The safety net counts from the resume, not from the last chunk before the pause.
+                _lastDataReceivedTime = Time.realtimeSinceStartup;
+
+                // A reply the server ended during the pause and that had not started yet (MarkServerStreamEnd).
+                if (_serverStreamEnd)
+                    StartBufferedReplyAfterServerEnd();
+
                 // Resume the AudioSource via relay
                 if (_isPlaybackStarted)
                 {
@@ -1260,6 +1282,19 @@ namespace Tsc.AIBridge.Audio.Playback
             {
                 return _activePauseReasons.Contains(reason);
             }
+        }
+
+        /// <summary>
+        /// Starts a reply that is completely buffered (the server ended the stream) but never reached the start
+        /// threshold. Not after a stop, and never a second start. Call under _stateLock.
+        /// </summary>
+        private void StartBufferedReplyAfterServerEnd()
+        {
+            if (_isPlaybackStarted || _forceStop || _audioBuffer.Count == 0)
+                return;
+
+            StartPlayback();
+            _isPrimingBuffer = false;
         }
 
         /// <summary>

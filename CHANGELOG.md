@@ -4,6 +4,14 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.29.5] - 2026-12-14
+
+### Fixed
+- **A paused turn is not closed.** During a training pause (the coach open) the rest of a reply waits in the decoder queue, so the player's buffer can be empty while the server has already ended the stream. `EvaluateAutoComplete` closed the turn then, on the server end or on the safety net, and after a long pause the rest of the reply fell outside the late-chunk window and was dropped: Esra did not finish her sentence after the coach closed (Bedrijfsartsen, 2026-12-11). `EvaluateAutoComplete` now returns false while paused, and the safety net counts from the resume.
+- **A short reply the server ends during a pause starts after the resume.** `MarkServerStreamEnd` no longer starts it while paused (no `OnPlaybackStarted`/ReactionStarted or lipsync while the coach is open); `ResumePlayback` starts it. Audio that arrives after the server end (the decoder flushes the pause's audio after the resume) starts without waiting for the start threshold.
+- **A stop during a pause stays final.** The Opus queued during a pause belongs to the stream that was open; `AudioStreamProcessor.EndAudioStream`, `StopAllAudio` and a new `StartAudioStream` now drop it (counted in `DroppedBytesAfterStreamEnd`). Before, a ReactionTerminator or scene switch while the coach was open was followed by the resume flushing that queue, which re-opened the stopped turn as late chunks within the resume window, or decoded the old audio into a new stream. A stop during a pause also makes the resume restore Idle instead of the Streaming from before the pause.
+- Tests (`Tests/Editor/StreamingAudioPlayerPauseTests`): no completion on the server end or the safety net during a pause; completion after the resume; a short reply ended during the pause starts only after it; a short reply flushed after the resume plays; a chunk received during the pause is kept and plays after the resume; a stop during the pause closes the turn at once, nothing plays after the resume and the player stays Idle; a new stream after a stop during the pause gets no old audio.
+
 ## [5.29.4] - 2026-12-11
 
 ### Fixed
