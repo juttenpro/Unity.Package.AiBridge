@@ -425,6 +425,11 @@ namespace Tsc.AIBridge.Audio.Interruption
             bool allowInterruption,
             float nearEndPersistenceMultiplier)
         {
+            // No overlap, no interruption: with a persistence time of 0, "0 >= 0" held on the first frame of every
+            // press, before the player said anything (Esra cut off when the coach opened, 2026-12-14).
+            if (overlapTimer <= 0f)
+                return false;
+
             if (isNearEnd)
             {
                 // Near-end overrides allowInterruption: if the NPC is nearly done anyway,

@@ -4,6 +4,12 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.29.6] - 2026-12-15
+
+### Fixed
+- **An interruption needs real overlap.** `ShouldInterrupt` returns false while the overlap timer is 0. With a persona persistence time of 0, "0 >= 0" held on the first frame of every press, before the player said a word: opening the coach (which opens the talk input) cut Esra off before the pause began, so she did not finish her sentence (Bedrijfsartsen, Quest log 2026-12-14). Persistence 0 now means "at the first frame of real overlap".
+- Tests (`Tests/Editor/InterruptionLogicTests`, region "Zero persistence"): no interruption without overlap at persistence 0, also near the end; a silent press and speech without NPC audio do not interrupt; one frame of real overlap still does.
+
 ## [5.29.5] - 2026-12-14
 
 ### Fixed

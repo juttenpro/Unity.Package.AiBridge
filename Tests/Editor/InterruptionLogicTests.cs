@@ -347,6 +347,84 @@ namespace Tsc.AIBridge.Tests.Editor
 
         #endregion
 
+        #region Zero persistence — a press is not an overlap
+
+        // Esra (Bedrijfsartsen) had persistenceTime 0: "0 s overlap >= 0 s" held on the first frame of every press,
+        // so opening the coach (which opens the talk input) cut her off before the pause began (Quest log 2026-12-14,
+        // card 3425131693). An interruption needs real overlap, whatever the persistence time.
+
+        /// <summary>Production symptom: a press with no overlap cuts off an NPC whose persistence is 0.</summary>
+        [Test]
+        public void ShouldInterrupt_ZeroPersistence_NoOverlap_ReturnsFalse()
+        {
+            var result = InterruptionManager.ShouldInterrupt(
+                overlapTimer: 0f,
+                persistenceTime: 0f,
+                isNearEnd: false,
+                allowInterruption: true,
+                nearEndPersistenceMultiplier: NearEndMultiplier);
+
+            Assert.IsFalse(result, "A press with no overlap interrupted an NPC with persistence 0 (Esra cut off when the coach opens)");
+        }
+
+        /// <summary>Near-end shortens the persistence; with 0 it must still need overlap.</summary>
+        [Test]
+        public void ShouldInterrupt_ZeroPersistence_NearEndNoOverlap_ReturnsFalse()
+        {
+            var result = InterruptionManager.ShouldInterrupt(
+                overlapTimer: 0f,
+                persistenceTime: 0f,
+                isNearEnd: true,
+                allowInterruption: true,
+                nearEndPersistenceMultiplier: NearEndMultiplier);
+
+            Assert.IsFalse(result, "Near the end of a reply, a press with no overlap interrupted an NPC with persistence 0");
+        }
+
+        /// <summary>Teun's case: the talk input opens, the player says nothing, the NPC is speaking.</summary>
+        [Test]
+        public void PressWithoutSpeech_ZeroPersistence_DoesNotInterrupt()
+        {
+            var tick = InterruptionManager.UpdateOverlapTimer(
+                currentOverlap: 0f, currentNpcPauseAccumulator: 0f,
+                userSpeaking: false, npcActuallySpeaking: true, npcResponding: true,
+                deltaTime: DeltaTime, npcPauseTolerance: NpcPauseTolerance);
+
+            var result = InterruptionManager.ShouldInterrupt(tick.OverlapTimer, 0f, false, true, NearEndMultiplier);
+
+            Assert.IsFalse(result, "A silent press cut off a speaking NPC with persistence 0 (Esra stops when the coach opens)");
+        }
+
+        /// <summary>The player speaks while no NPC audio plays (thinking phase): nothing to overlap.</summary>
+        [Test]
+        public void SpeechWithoutNpcAudio_ZeroPersistence_DoesNotInterrupt()
+        {
+            var tick = InterruptionManager.UpdateOverlapTimer(
+                currentOverlap: 0f, currentNpcPauseAccumulator: 0f,
+                userSpeaking: true, npcActuallySpeaking: false, npcResponding: false,
+                deltaTime: DeltaTime, npcPauseTolerance: NpcPauseTolerance);
+
+            var result = InterruptionManager.ShouldInterrupt(tick.OverlapTimer, 0f, false, true, NearEndMultiplier);
+
+            Assert.IsFalse(result, "Speech with no NPC audio interrupted an NPC with persistence 0");
+        }
+
+        /// <summary>Guard: 0 still means "at the first real overlap".</summary>
+        [Test]
+        public void ShouldInterrupt_ZeroPersistence_OneFrameOfRealOverlap_ReturnsTrue()
+        {
+            var tick = InterruptionManager.UpdateOverlapTimer(
+                currentOverlap: 0f, currentNpcPauseAccumulator: 0f,
+                userSpeaking: true, npcActuallySpeaking: true, npcResponding: true,
+                deltaTime: DeltaTime, npcPauseTolerance: NpcPauseTolerance);
+
+            var result = InterruptionManager.ShouldInterrupt(tick.OverlapTimer, 0f, false, true, NearEndMultiplier);
+
+            Assert.IsTrue(result, "Persistence 0 no longer interrupts on the first frame of real overlap");
+        }
+
+        #endregion
+
         #region Default persistence fallback — Bug 4 fix
 
         /// <summary>
