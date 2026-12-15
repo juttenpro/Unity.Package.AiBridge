@@ -4,6 +4,15 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.30.0] - 2026-12-15
+
+### Security
+- **The WebSocket JWT moves from the URL to the Authorization header.** The upgrade request sent `?token=<jwt>`, so every token landed in the Cloud Run request logs. Native players (Android/Quest, iOS, desktop, Editor) now send `Authorization: Bearer <jwt>` and a URL without the token. Needs the backend from c98c7dc, which accepts the header. A WebGL player keeps `?token=`: browsers cannot set headers on a WebSocket upgrade (NativeWebSocket drops them there).
+
+### Changed
+- New `WebSocketAuthRequest` (URL + headers of one upgrade). `WebSocketConnection.ConnectAsync` takes it instead of a URL; `EnhancedWebSocket` takes the headers. No callers outside this package.
+- Tests: `WebSocketAuthHeaderTests` (a loopback listener records the real upgrade request: no token in the URL, the Bearer header present), `WebSocketAuthRequestTests` (both branches, a missing JWT throws).
+
 ## [5.29.6] - 2026-12-15
 
 ### Fixed

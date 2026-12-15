@@ -59,7 +59,7 @@ namespace Tsc.AIBridge.WebSocket
 
         // Static events removed - were unused and causing compiler warnings
 
-        // Last URL, kept for diagnostics only (sanitized in logs — it carries the JWT).
+        // Last URL, kept for diagnostics only (sanitized in logs: on WebGL it carries the JWT).
         private string _lastWsUrl;
 
         // Message tracking
@@ -76,14 +76,14 @@ namespace Tsc.AIBridge.WebSocket
         /// Establishes WebSocket connection to the specified URL with JWT authentication.
         /// Waits for connection to complete with a 10-second timeout.
         /// </summary>
-        /// <param name="wsUrl">
-        /// Full WebSocket URL including the <c>?token=</c> query parameter. The caller
-        /// (<see cref="WebSocketClient"/>.EnsureConnectionAsync) owns JWT acquisition and builds this
-        /// URL; this class never handles the token separately.
+        /// <param name="authRequest">
+        /// URL and headers of the upgrade. The caller (<see cref="WebSocketClient"/>.EnsureConnectionAsync)
+        /// owns JWT acquisition and builds this request; this class never handles the token separately.
         /// </param>
         /// <returns>True if connection was successfully established, false otherwise</returns>
-        public async Task<bool> ConnectAsync(string wsUrl)
+        public async Task<bool> ConnectAsync(WebSocketAuthRequest authRequest)
         {
+            var wsUrl = authRequest.Url;
             if (IsConnected || IsConnecting)
             {
                 Debug.LogWarning($"[WebSocketConnection] Already connected or connecting");
@@ -103,8 +103,7 @@ namespace Tsc.AIBridge.WebSocket
                 var sanitizedUrl = SanitizeUrl(wsUrl);
                 Debug.Log($"[WebSocketConnection] 🔌 Starting connection attempt to: {sanitizedUrl}");
 
-                // Use the URL as-is (already contains all parameters)
-                _webSocket = new EnhancedWebSocket(wsUrl);
+                _webSocket = new EnhancedWebSocket(wsUrl, authRequest.Headers);
 
                 // Set up event handlers with proper binary/text separation
                 _webSocket.OnOpen += HandleOpen;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using NativeWebSocket;
 
@@ -34,9 +35,10 @@ namespace Tsc.AIBridge.WebSocket
         /// Sets up proper event forwarding with binary/text message separation.
         /// </summary>
         /// <param name="url">The WebSocket URL to connect to</param>
-        public EnhancedWebSocket(string url)
+        /// <param name="headers">Headers of the upgrade request (Authorization). WebGL players drop them.</param>
+        public EnhancedWebSocket(string url, IReadOnlyDictionary<string, string> headers)
         {
-            _webSocket = new NativeWebSocket.WebSocket(url);
+            _webSocket = new NativeWebSocket.WebSocket(url, new Dictionary<string, string>(headers));
 
             // Set up event forwarding with proper message type separation
             _webSocket.OnOpen += () => OnOpen?.Invoke();

@@ -853,7 +853,7 @@ namespace Tsc.AIBridge.WebSocket
                     var wsScheme = apiBaseUrl.StartsWith("https://") ? "wss" : "ws";
                     var wsBaseUrl = apiBaseUrl.Replace("http://", "").Replace("https://", "");
                     var baseUrl = $"{wsScheme}://{wsBaseUrl.TrimEnd('/')}{webSocketEndpoint}";
-                    var fullUrl = $"{baseUrl}?token={Uri.EscapeDataString(jwtToken)}";
+                    var authRequest = WebSocketAuthRequest.ForCurrentPlatform(baseUrl, jwtToken);
 
                     // Clean up any zombie connection before creating a new one
                     if (_webSocket != null && !_webSocket.IsConnected)
@@ -872,14 +872,14 @@ namespace Tsc.AIBridge.WebSocket
 
                     // Connect
                     var wsStartTime = System.DateTime.Now;
-                    var connected = await _webSocket.ConnectAsync(fullUrl);
+                    var connected = await _webSocket.ConnectAsync(authRequest);
                     var wsDuration = (System.DateTime.Now - wsStartTime).TotalMilliseconds;
                     if (enableVerboseLogging)
                         Debug.Log($"[UnifiedWebSocket] WebSocket handshake took {wsDuration:F0}ms");
 
                     if (connected)
                     {
-                        _currentUrl = fullUrl;
+                        _currentUrl = authRequest.Url;
                         var totalDuration = (System.DateTime.Now - startTime).TotalMilliseconds;
                         if (enableVerboseLogging)
                             Debug.Log($"[UnifiedWebSocket] Connection established successfully (Total: {totalDuration:F0}ms, JWT: {jwtDuration:F0}ms, WS: {wsDuration:F0}ms)");
