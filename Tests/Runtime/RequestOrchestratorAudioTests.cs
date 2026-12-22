@@ -196,6 +196,37 @@ namespace Tsc.AIBridge.Tests.Runtime
         }
 
         /// <summary>
+        /// BUSINESS REQUIREMENT: an NPC's opening line has the same LLM fallback as a spoken turn.
+        ///
+        /// WHY: opening lines go out as TextInput, and only SessionStart carried the fallback. A stalled
+        /// model therefore left the NPC silent at the start of a scene, while a spoken turn recovered.
+        /// NOT COVERED: the backend's switch to the fallback.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator NpcOpeningLine_SendsTheLlmFallback()
+        {
+            yield return null;
+            var fallback = new LlmFallbackConfig { Provider = "vertexai", Model = "fallback-model" };
+            var request = new ConversationRequest
+            {
+                NpcId = "TestNPC",
+                IsNpcInitiated = true,
+                Messages = new List<ChatMessage> { new ChatMessage { Role = "system", Content = "Test" } },
+                LlmProvider = "openai",
+                LlmModel = "gpt-4",
+                LlmFallback = fallback
+            };
+
+            _orchestrator.StartConversationRequest(request);
+            yield return null;
+            yield return null;
+
+            Assert.AreEqual(1, _mockWebSocket.SentTextInputs.Count, "the opening line was not sent");
+            Assert.AreSame(fallback, _mockWebSocket.SentTextInputs[0].Context.llmFallback,
+                "without the fallback the NPC stays silent when its model stalls on the opening line");
+        }
+
+        /// <summary>
         /// BUSINESS REQUIREMENT: Audio before request start must be rejected
         ///
         /// WHY: Prevents audio from previous session bleeding into new session

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **A late AudioStreamEnd of an earlier turn no longer ends the answer that plays.** `AudioMessageHandler.OnAudioStreamEnd` ignored the message's `RequestId`. After two quick presses on one NPC the server can finish the first turn while the second answer already plays; the player then took that message as the end of the second answer and stopped it at the first moment its buffer was empty. The message is now ignored (one log line) when it belongs to neither the turn that opened the stream nor the newest turn. In 7 days of production logs the order occurred at most 18 times in about 11,900 spoken answers.
 - Tests (`Tests/Editor/AudioStreamEndDispatchTests`): the late end of an earlier turn is ignored, also for an answer that waits in the queue; the playing answer's own end still counts after the next turn is announced; the end of a newest turn without audio still closes what is open.
+- **An NPC's opening line carries the LLM fallback.** `TextInputMessage.Context.llmFallback` is now filled from `ConversationRequest.LlmFallback`, as `SessionStart` already did. Without it a stalled model left the NPC silent on its first line. Needs the backend from 412e7be.
+- Test (`Tests/Runtime/RequestOrchestratorAudioTests.NpcOpeningLine_SendsTheLlmFallback`).
 
 ## [5.30.0] - 2026-12-15
 

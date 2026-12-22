@@ -247,10 +247,10 @@ namespace Tsc.AIBridge.Messages
         public ObservabilityContext observability;
 
         /// <summary>
-        /// Optional LLM fallback for an analysis request: the same object, with the same JSON keys, as
-        /// <see cref="SessionStartMessage.LlmFallback"/>. When the primary analysis call fails, the backend
-        /// retries it once on this provider/model with the fallback's own sampling knobs. Omitted when null:
-        /// no fallback, the analysis fails as before. Dialogue turns carry their fallback on SessionStart.
+        /// Optional LLM fallback for an analysis request or a text turn (an NPC's opening line): the same
+        /// object, with the same JSON keys, as <see cref="SessionStartMessage.LlmFallback"/>. When the primary
+        /// call fails, the backend retries it once on this provider/model with the fallback's own sampling
+        /// knobs. Omitted when null: no fallback. Spoken turns carry their fallback on SessionStart.
         /// </summary>
         [JsonProperty("llmFallback", NullValueHandling = NullValueHandling.Ignore)]
         public LlmFallbackConfig llmFallback;

@@ -2331,6 +2331,8 @@ namespace Tsc.AIBridge.Core
                         thinkingBudget = request.Request.ThinkingBudget,
                         // Gemini 3.x reasoning-depth selector; mutually exclusive with thinkingBudget.
                         thinkingLevel = request.Request.ThinkingLevel,
+                        // Same fallback as on SessionStart, so an opening line survives a stalled model too.
+                        llmFallback = request.Request.LlmFallback,
                         ttsModel = request.NpcConfig?.TtsModel,
                         sttProvider = request.NpcConfig?.SttProvider,
                         ttsProvider = request.NpcConfig?.TtsProvider,
