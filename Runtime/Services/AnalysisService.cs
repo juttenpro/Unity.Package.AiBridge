@@ -26,6 +26,10 @@ namespace Tsc.AIBridge.Services
     /// ARCHITECTURE: Pure C# singleton using async/await - no MonoBehaviour overhead.
     /// Uses TaskCompletionSource for event-driven async patterns.
     /// Supports multiple concurrent analysis requests via ConcurrentDictionary.
+    ///
+    /// ERRORS: a failed request only fails its task; the caller reports it, with
+    /// <see cref="UserErrorLogger.LogRecoverableError"/>. An error log here as well would report one
+    /// failure twice, and without the [Recoverable] marker the host shows its restart popup.
     /// </summary>
     public class AnalysisService : INpcMessageHandler
     {
@@ -39,6 +43,9 @@ namespace Tsc.AIBridge.Services
 
         // Dependency injection for testability - public for test assembly access
         public IWebSocketClientAdapter WebSocketAdapter { get; set; }
+
+        /// <summary>How long a request waits for its answer. Settable so a test need not wait for it.</summary>
+        internal TimeSpan ResponseTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
         /// <summary>
         /// Get singleton instance
@@ -105,7 +112,6 @@ namespace Tsc.AIBridge.Services
             // Check WebSocket connection
             if (!WebSocketAdapter.IsConnected)
             {
-                Debug.LogError($"[AnalysisService] WebSocket not connected");
                 throw new InvalidOperationException("WebSocket not connected - ensure connection is established first");
             }
 
@@ -175,14 +181,14 @@ namespace Tsc.AIBridge.Services
                 // Send request via WebSocket
                 await WebSocketAdapter.SendAnalysisRequestAsync(request);
 
-                // Wait for response with 30 second timeout
-                var timeoutTask = Task.Delay(30000);
+                // Wait for the response, up to ResponseTimeout
+                var timeoutTask = Task.Delay(ResponseTimeout);
                 var completedTask = await Task.WhenAny(tcs.Task, timeoutTask);
 
                 if (completedTask == timeoutTask)
                 {
-                    Debug.LogError($"[AnalysisService] Analysis request timed out after 30 seconds (RequestId: {requestId})");
-                    throw new TimeoutException($"Analysis request timed out after 30 seconds");
+                    throw new TimeoutException(
+                        $"Analysis request timed out after {ResponseTimeout.TotalSeconds:0} seconds (RequestId: {requestId})");
                 }
 
                 // Return the successful result
@@ -223,15 +229,15 @@ namespace Tsc.AIBridge.Services
                 if (TryFailPendingRequestFromError(json))
                     return;
 
-                // Parse to check actual type value
-                var message = Newtonsoft.Json.JsonConvert.DeserializeObject<AnalysisResponseMessage>(json);
-
-                // Check if it's actually an analysis response
-                if (message == null ||
-                    !string.Equals(message.Type, "analysisresponse", StringComparison.OrdinalIgnoreCase))
+                // Check the type before reading the rest: another message type may use the same field names
+                // for something else, and that must not count as an unreadable answer.
+                var type = (string)Newtonsoft.Json.Linq.JObject.Parse(json).GetValue("type", StringComparison.OrdinalIgnoreCase);
+                if (!string.Equals(type, "analysisresponse", StringComparison.OrdinalIgnoreCase))
                 {
                     return;
                 }
+
+                var message = Newtonsoft.Json.JsonConvert.DeserializeObject<AnalysisResponseMessage>(json);
 
                 // Find the TaskCompletionSource for this RequestId
                 if (_pendingRequests.TryGetValue(message.RequestId, out var tcs))
@@ -268,8 +274,25 @@ namespace Tsc.AIBridge.Services
             }
             catch (Exception ex)
             {
-                Debug.LogError($"[AnalysisService] Failed to parse response: {ex.Message}\nStack trace: {ex.StackTrace}");
+                FailUnreadableAnswer(json, ex);
             }
+        }
+
+        /// <summary>
+        /// Ends the request an unreadable message belongs to, so its caller does not wait for the timeout.
+        /// The failure text names only the exception type: a parser message can quote the conversation.
+        /// </summary>
+        private void FailUnreadableAnswer(string json, Exception ex)
+        {
+            var requestId = WebSocketClient.ExtractRequestId(json);
+            if (string.IsNullOrEmpty(requestId) || !_pendingRequests.TryGetValue(requestId, out var tcs))
+            {
+                Debug.LogWarning($"[AnalysisService] Ignored an unreadable message that belongs to no pending analysis ({ex.GetType().Name})");
+                return;
+            }
+
+            tcs.TrySetException(new InvalidOperationException(
+                $"The analysis answer could not be read ({ex.GetType().Name}, RequestId: {requestId})", ex));
         }
 
         public void OnBinaryMessage(byte[] data)

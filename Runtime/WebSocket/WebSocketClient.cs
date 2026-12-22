@@ -1160,9 +1160,9 @@ namespace Tsc.AIBridge.WebSocket
         }
 
         /// <summary>
-        /// Extract RequestId from JSON message
+        /// Extract RequestId from JSON message. Also works on JSON that does not parse.
         /// </summary>
-        private string ExtractRequestId(string json)
+        internal static string ExtractRequestId(string json)
         {
             try
             {

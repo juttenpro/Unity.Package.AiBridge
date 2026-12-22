@@ -58,9 +58,6 @@ namespace Tsc.AIBridge.Tests.Runtime
                 new ChatMessage { Role = "user", Content = "Test message" }
             };
 
-            // Expect the error log
-            LogAssert.Expect(LogType.Error, "[AnalysisService] WebSocket not connected");
-
             // Act
             var task = AnalysisService.Instance.RequestAnalysisAsync(
                 messages, "openai", "gpt-4", 0.7f, 100, "text");
@@ -250,9 +247,6 @@ namespace Tsc.AIBridge.Tests.Runtime
                 new ChatMessage { Role = "user", Content = "Test message" }
             };
 
-            // Expect error logs from malformed JSON
-            LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex(@"\[AnalysisService\] Failed to parse response:.*"));
-
             // Act
             var task = AnalysisService.Instance.RequestAnalysisAsync(
                 messages, "openai", "gpt-4", 0.7f, 100, "text");
@@ -262,7 +256,8 @@ namespace Tsc.AIBridge.Tests.Runtime
 
             // Simulate malformed JSON that DOES have "type" field but fails to deserialize
             // This will pass the initial check but fail during deserialization
-            var invalidJson = @"{""type"": ""analysisresponse"", ""requestId"": ""test"", invalid json here }";
+            var requestId = _mockWebSocket.LastRegisteredRequestId;
+            var invalidJson = $@"{{""type"": ""analysisresponse"", ""requestId"": ""{requestId}"", invalid json here }}";
             AnalysisService.Instance.OnTextMessage(invalidJson);
 
             // Wait a bit

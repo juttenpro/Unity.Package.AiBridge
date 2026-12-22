@@ -115,6 +115,101 @@ namespace Tsc.AIBridge.Tests.Editor
             Assert.IsFalse(_service.TryFailPendingRequestFromError("{\"type\":\"Error\", this is not json"));
         }
 
+        #region An answer that cannot be read, and no answer at all
+
+        // WHY: these failures were logged with a plain Debug.LogError. The host's ErrorHandler treats that as fatal,
+        // so one failed analysis told the player to restart the app. An unreadable answer also left the rule waiting
+        // for the full 30 seconds. The service now only fails the task; its caller reports the failure, once.
+        // An unexpected error log fails a Unity test by itself, so these tests also prove the silence.
+
+        [Test]
+        public void AnUnreadableAnswerFailsItsRequestAtOnce_WithoutRepeatingTheConversation()
+        {
+            var tcs = PendRequest("analysis-1");
+
+            _service.OnTextMessage(
+                "{\"type\":\"analysisResponse\",\"requestId\":\"analysis-1\",\"analysis\":{\"said\":\"my knee hurts\"}}");
+
+            Assert.IsTrue(tcs.Task.IsFaulted, "The rule waits up to 30 seconds for an answer that already arrived.");
+            StringAssert.DoesNotContain("knee", tcs.Task.Exception?.InnerException?.Message ?? "", "The caller logs this text; it must not carry the conversation.");
+        }
+
+        [Test]
+        public void AnUnreadableAnswerForAnotherRequestLeavesOursRunning()
+        {
+            var tcs = PendRequest("analysis-1");
+
+            LogAssert.Expect(LogType.Warning, new Regex("belongs to no pending analysis"));
+            _service.OnTextMessage("{\"type\":\"analysisResponse\",\"requestId\":\"some-other-turn\", not json }");
+
+            Assert.IsFalse(tcs.Task.IsCompleted, "Another request's broken answer ended this analysis.");
+        }
+
+        [Test]
+        public void AnUnreadableMessageWithoutARequestIdLeavesOursRunning()
+        {
+            // WebSocketClient offers a message without a requestId to every handler.
+            var tcs = PendRequest("analysis-1");
+
+            LogAssert.Expect(LogType.Warning, new Regex("belongs to no pending analysis"));
+            _service.OnTextMessage("{\"type\":\"analysisResponse\", not json }");
+
+            Assert.IsFalse(tcs.Task.IsCompleted, "A message that names nobody ended this analysis.");
+        }
+
+        [Test]
+        public void AReadableMessageOfAnotherTypeLeavesOursRunning()
+        {
+            // Another message type may use a field name of the analysis answer for something else.
+            var tcs = PendRequest("analysis-1");
+
+            _service.OnTextMessage("{\"type\":\"bufferHint\",\"requestId\":\"analysis-1\",\"analysis\":{\"level\":1}}");
+
+            Assert.IsFalse(tcs.Task.IsCompleted, "A message that is no analysis answer ended this analysis.");
+        }
+
+        [Test]
+        public void NoAnswerInTimeFailsTheRequest_AndLeavesTheReportToTheCaller()
+        {
+            var adapter = _service.WebSocketAdapter;
+            var timeout = _service.ResponseTimeout;
+            var context = System.Threading.SynchronizationContext.Current;
+            try
+            {
+                // Without Unity's context the request finishes on its own, so this test can wait for it.
+                System.Threading.SynchronizationContext.SetSynchronizationContext(null);
+                _service.WebSocketAdapter = new SilentBackend();
+                _service.ResponseTimeout = TimeSpan.FromMilliseconds(20);
+
+                var request = _service.RequestAnalysisAsync(
+                    new System.Collections.Generic.List<Tsc.AIBridge.Messages.ChatMessage>
+                    {
+                        new Tsc.AIBridge.Messages.ChatMessage { Role = "user", Content = "Hello" }
+                    },
+                    "openai", "gpt-4", 0.7f, 100, "text");
+
+                Assert.AreEqual(0, Task.WaitAny(new Task[] { request }, 5000), "The request never ended.");
+                Assert.IsInstanceOf<TimeoutException>(request.Exception?.InnerException);
+                Assert.IsEmpty(PendingRequests(), "A request that timed out must not stay pending.");
+            }
+            finally
+            {
+                _service.WebSocketAdapter = adapter;
+                _service.ResponseTimeout = timeout;
+                System.Threading.SynchronizationContext.SetSynchronizationContext(context);
+            }
+        }
+
+        private sealed class SilentBackend : IWebSocketClientAdapter
+        {
+            public bool IsConnected => true;
+            public void RegisterNpc(string requestId, Tsc.AIBridge.WebSocket.INpcMessageHandler handler) { }
+            public void UnregisterNpc(string requestId) { }
+            public Task SendAnalysisRequestAsync(Tsc.AIBridge.Messages.AnalysisRequestMessage message) => Task.CompletedTask;
+        }
+
+        #endregion
+
         #region The wiring — which is what actually broke
 
         [Test]
