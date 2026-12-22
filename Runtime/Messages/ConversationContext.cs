@@ -75,6 +75,16 @@ namespace Tsc.AIBridge.Messages
         public float? topP;
 
         /// <summary>
+        /// Penalties from the AI API Template; only OpenAI, Azure and Mistral use them. Omitted when null, so the
+        /// backend keeps the provider default.
+        /// </summary>
+        [JsonProperty("frequencyPenalty", NullValueHandling = NullValueHandling.Ignore)]
+        public float? frequencyPenalty;
+
+        [JsonProperty("presencePenalty", NullValueHandling = NullValueHandling.Ignore)]
+        public float? presencePenalty;
+
+        /// <summary>
         /// Reasoning-token budget for Gemini 2.5+ thinking-capable models. Forwarded
         /// to the backend's <c>generationConfig.thinkingConfig.thinkingBudget</c>.
         ///

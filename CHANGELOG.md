@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests (`Tests/Editor/AudioStreamEndDispatchTests`): the late end of an earlier turn is ignored, also for an answer that waits in the queue; the playing answer's own end still counts after the next turn is announced; the end of a newest turn without audio still closes what is open.
 - **An NPC's opening line carries the LLM fallback.** `TextInputMessage.Context.llmFallback` is now filled from `ConversationRequest.LlmFallback`, as `SessionStart` already did. Without it a stalled model left the NPC silent on its first line. Needs the backend from 412e7be.
 - Test (`Tests/Runtime/RequestOrchestratorAudioTests.NpcOpeningLine_SendsTheLlmFallback`).
+- **An NPC speaks with the topP and penalties of its AI API Template.** `ConversationRequest` carried them, but `SessionStart` and the text turn's context did not, so training sessions ran on the provider's defaults while the prompt test in the Editor used the template. **Changes NPC behaviour** for every template with another value than topP 1 and penalties 0. The backend has read the fields since 8322a41.
+- Tests (`RequestOrchestratorAudioTests.TemplateSampling_IsSent`, `SamplingThatIsNotSet_IsNotSent`; `AnalysisServiceLlmFallbackTests.RequestAnalysisAsync_PutsThePenaltiesInTheContext`).
+
+### Changed
+- `ConversationRequest.TopP`, `FrequencyPenalty` and `PresencePenalty` are nullable; null (the new default) is not sent. `AnalysisService.RequestAnalysisAsync` takes optional `frequencyPenalty` and `presencePenalty`.
 
 ## [5.30.0] - 2026-12-15
 

@@ -55,6 +55,25 @@ namespace Tsc.AIBridge.Tests.Runtime
             yield return new WaitUntil(() => task.IsCompleted);
         }
 
+        /// <summary>WHY: topP was sent but the template's penalties were not, so the prompt test and the lesson differed.</summary>
+        [UnityTest]
+        public IEnumerator RequestAnalysisAsync_PutsThePenaltiesInTheContext()
+        {
+            var messages = new List<ChatMessage> { new ChatMessage { Role = "user", Content = "test" } };
+
+            var task = AnalysisService.Instance.RequestAnalysisAsync(
+                messages, "azure-openai", "gpt-41-mini", 0.2f, 800, "json_object",
+                frequencyPenalty: 1.02f, presencePenalty: 0.4f);
+
+            yield return new WaitUntil(() => _mock.CapturedRequest != null);
+
+            Assert.That(_mock.CapturedRequest.Context.frequencyPenalty, Is.EqualTo(1.02f), "the analysis ignores the frequency penalty");
+            Assert.That(_mock.CapturedRequest.Context.presencePenalty, Is.EqualTo(0.4f), "the analysis ignores the presence penalty");
+
+            SendAnalysisResponse(_mock.LastRegisteredRequestId);
+            yield return new WaitUntil(() => task.IsCompleted);
+        }
+
         [UnityTest]
         public IEnumerator RequestAnalysisAsync_WithoutFallback_SendsNone()
         {

@@ -227,6 +227,70 @@ namespace Tsc.AIBridge.Tests.Runtime
         }
 
         /// <summary>
+        /// BUSINESS REQUIREMENT: an NPC speaks with the topP and penalties of its AI API Template.
+        ///
+        /// WHY: ConversationRequest carried them, but neither message did. Training sessions ran on the
+        /// provider's defaults while the prompt test in the Editor used the template, so a creator tuned
+        /// an NPC that no player ever met. Three different values, so a swapped field fails too.
+        /// NOT COVERED: what the backend does with them (SamplingParametersWireProtocolTests there).
+        /// </summary>
+        [UnityTest]
+        public IEnumerator TemplateSampling_IsSent([Values(false, true)] bool npcSpeaksFirst)
+        {
+            yield return null;
+            var request = SamplingRequest(npcSpeaksFirst);
+            request.TopP = 0.8f;
+            request.FrequencyPenalty = 1.02f;
+            request.PresencePenalty = 0.4f;
+
+            _orchestrator.StartConversationRequest(request);
+            yield return null;
+            yield return null;
+
+            var sent = SentLlmSettings(npcSpeaksFirst);
+            Assert.AreEqual(0.8f, sent.Value<float?>("topP"), "the NPC ignores the template's topP");
+            Assert.AreEqual(1.02f, sent.Value<float?>("frequencyPenalty"), "the NPC ignores the template's frequency penalty");
+            Assert.AreEqual(0.4f, sent.Value<float?>("presencePenalty"), "the NPC ignores the template's presence penalty");
+        }
+
+        /// <summary>WHY: a caller without these settings must keep the provider defaults it runs on today.</summary>
+        [UnityTest]
+        public IEnumerator SamplingThatIsNotSet_IsNotSent([Values(false, true)] bool npcSpeaksFirst)
+        {
+            yield return null;
+
+            _orchestrator.StartConversationRequest(SamplingRequest(npcSpeaksFirst));
+            yield return null;
+            yield return null;
+
+            var sent = SentLlmSettings(npcSpeaksFirst);
+            foreach (var key in new[] { "topP", "frequencyPenalty", "presencePenalty" })
+                Assert.IsFalse(sent.ContainsKey(key), $"'{key}' was sent although nobody set it: the NPC's behaviour changes");
+        }
+
+        private static ConversationRequest SamplingRequest(bool npcSpeaksFirst) => new ConversationRequest
+        {
+            NpcId = "TestNPC",
+            IsNpcInitiated = npcSpeaksFirst,
+            Messages = new List<ChatMessage> { new ChatMessage { Role = "system", Content = "Test" } },
+            LlmProvider = "azure-openai",
+            LlmModel = "gpt-41-mini"
+        };
+
+        /// <summary>The JSON object with the LLM settings: SessionStart itself, or the context of a text turn.</summary>
+        private Newtonsoft.Json.Linq.JObject SentLlmSettings(bool npcSpeaksFirst)
+        {
+            if (npcSpeaksFirst)
+            {
+                Assert.AreEqual(1, _mockWebSocket.SentTextInputs.Count, "the opening line was not sent");
+                return Newtonsoft.Json.Linq.JObject.FromObject(_mockWebSocket.SentTextInputs[0].Context);
+            }
+
+            Assert.AreEqual(1, _mockWebSocket.SentJsonMessages.Count, "the spoken turn was not sent");
+            return Newtonsoft.Json.Linq.JObject.Parse(_mockWebSocket.SentJsonMessages[0]);
+        }
+
+        /// <summary>
         /// BUSINESS REQUIREMENT: Audio before request start must be rejected
         ///
         /// WHY: Prevents audio from previous session bleeding into new session

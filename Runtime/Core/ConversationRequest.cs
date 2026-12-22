@@ -72,10 +72,15 @@ namespace Tsc.AIBridge.Core
         public string ProsodyProvider { get; set; }
 
         public float Temperature { get; set; } = 0.7f;
-        public float TopP { get; set; } = 1.0f;
+
+        /// <summary>
+        /// Nucleus sampling and penalties from the AI API Template, for spoken turns and opening lines. Null = not
+        /// sent, so the backend keeps its provider default; a caller that sets nothing changes nothing.
+        /// </summary>
+        public float? TopP { get; set; }
         public float TopK { get; set; } = 0f;
-        public float FrequencyPenalty { get; set; } = 0f;
-        public float PresencePenalty { get; set; } = 0f;
+        public float? FrequencyPenalty { get; set; }
+        public float? PresencePenalty { get; set; }
 
         /// <summary>
         /// Optional reactive dialogue-LLM fallback target from the AI API Template. Null = no

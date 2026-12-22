@@ -2107,6 +2107,9 @@ namespace Tsc.AIBridge.Core
                     AzureResourceName = request.Request.AzureResourceName,
                     Temperature = parameters.Temperature,
                     MaxTokens = parameters.MaxTokens,
+                    TopP = request.Request.TopP,
+                    FrequencyPenalty = request.Request.FrequencyPenalty,
+                    PresencePenalty = request.Request.PresencePenalty,
                     // Gemini 2.5+ reasoning-token budget from the AI API Template.
                     // Null when the template doesn't opt into thinking control, in which
                     // case the field is omitted from the SessionStart wire payload and
@@ -2325,6 +2328,9 @@ namespace Tsc.AIBridge.Core
                         language = request.NpcConfig?.Language,
                         temperature = request.NpcConfig?.Temperature ?? 0,
                         maxTokens = request.NpcConfig?.MaxTokens ?? 0,
+                        topP = request.Request.TopP,
+                        frequencyPenalty = request.Request.FrequencyPenalty,
+                        presencePenalty = request.Request.PresencePenalty,
                         // Optional Gemini 2.5+ reasoning budget — carried from the
                         // AI API Template via ConversationRequest. Null = backend uses
                         // provider default (existing pre-thinking behaviour).

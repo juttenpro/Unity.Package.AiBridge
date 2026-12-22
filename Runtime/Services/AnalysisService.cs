@@ -79,6 +79,8 @@ namespace Tsc.AIBridge.Services
         /// <param name="azureResourceName">Azure OpenAI resource of the LLM; null = the backend's default resource</param>
         /// <param name="llmFallback">LLM fallback the backend uses when the primary analysis call fails; null = none</param>
         /// <param name="decisionsScales">Decisions API only: score scale per integer variable name; null = none</param>
+        /// <param name="frequencyPenalty">From the AI API Template; null = provider default</param>
+        /// <param name="presencePenalty">From the AI API Template; null = provider default</param>
         /// <returns>Task that completes with AnalysisResponse when analysis is done</returns>
         /// <exception cref="InvalidOperationException">Thrown when WebSocket is not connected</exception>
         /// <exception cref="ArgumentException">Thrown when messages array is null or empty</exception>
@@ -96,7 +98,9 @@ namespace Tsc.AIBridge.Services
             float? topP = null,
             string azureResourceName = null,
             LlmFallbackConfig llmFallback = null,
-            Dictionary<string, DecisionsScale> decisionsScales = null)
+            Dictionary<string, DecisionsScale> decisionsScales = null,
+            float? frequencyPenalty = null,
+            float? presencePenalty = null)
         {
             // Check WebSocket connection
             if (!WebSocketAdapter.IsConnected)
@@ -128,6 +132,8 @@ namespace Tsc.AIBridge.Services
                     maxTokens = maxTokens,
                     // Optional nucleus sampling (top-p) from the AI API Template; null -> backend 0.95 fallback.
                     topP = topP,
+                    frequencyPenalty = frequencyPenalty,
+                    presencePenalty = presencePenalty,
                     // Optional Gemini 2.5+ thinking-token budget. Carries the
                     // content-creator's choice from the AI API Template to the backend.
                     thinkingBudget = thinkingBudget,

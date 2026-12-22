@@ -188,6 +188,19 @@ namespace Tsc.AIBridge.Messages
         public int MaxTokens { get; set; } = 500;
 
         /// <summary>
+        /// Nucleus sampling (0.0-1.0) from the AI API Template. Omitted when null: the backend keeps its
+        /// provider default. Same for the two penalties below, which only OpenAI, Azure and Mistral use.
+        /// </summary>
+        [JsonProperty("topP", NullValueHandling = NullValueHandling.Ignore)]
+        public float? TopP { get; set; }
+
+        [JsonProperty("frequencyPenalty", NullValueHandling = NullValueHandling.Ignore)]
+        public float? FrequencyPenalty { get; set; }
+
+        [JsonProperty("presencePenalty", NullValueHandling = NullValueHandling.Ignore)]
+        public float? PresencePenalty { get; set; }
+
+        /// <summary>
         /// Reasoning-token budget for Gemini 2.5+ thinking-capable models. Forwarded
         /// to the backend's <c>generationConfig.thinkingConfig.thinkingBudget</c> for
         /// every LLM turn within this real-time dialogue session — sessions inherit
