@@ -23,6 +23,9 @@ namespace Tsc.AIBridge.Tests.Editor
     /// SUCCESS CRITERIA:
     /// - AudioMessageHandler.OnAudioStreamEnd(message) propagates to StreamingAudioPlayer
     /// - The player's IsServerStreamEnd flag becomes true after the call
+    /// - A late end of an earlier turn does not end the answer that plays
+    ///
+    /// NOT COVERED: real audio output, the WebSocket routing by RequestId, real network timing.
     ///
     /// BUSINESS IMPACT: If the plumbing breaks, the OpusHead-parse bug returns silently — no
     /// new errors, but the heuristic timeout becomes the primary trigger again, and the parser
@@ -102,5 +105,88 @@ namespace Tsc.AIBridge.Tests.Editor
                 _player.IsServerStreamEnd,
                 "Cancelled streams end the stream too — the player flag must be set regardless of WasCancelled");
         }
+
+        /// <summary>
+        /// Two quick presses on one NPC: the server can finish the first turn while the answer of the
+        /// second one already plays. That late message must not end the second answer.
+        /// </summary>
+        [Test]
+        public void LateEndOfAnEarlierTurn_DoesNotEndTheAnswerThatPlays()
+        {
+            _handler.OnNewRequest("turn-a");
+            _handler.OnNewRequest("turn-b");
+            _handler.ProcessBinaryMessage(FirstAudioOfAnAnswer());
+
+            _handler.OnAudioStreamEnd(EndOf("turn-a"));
+
+            Assert.IsFalse(CompletesWhenTheBufferRunsEmpty(),
+                "The end of an earlier turn closed the answer that is playing: at the first empty buffer the NPC stops mid-sentence.");
+
+            _handler.OnAudioStreamEnd(EndOf("turn-b"));
+
+            Assert.IsTrue(CompletesWhenTheBufferRunsEmpty(),
+                "The answer's own end must still close it, otherwise the NPC keeps 'talking' until the 15 s safety net.");
+        }
+
+        /// <summary>
+        /// The answer still plays while the next turn is already announced. Comparing with the newest turn
+        /// only would drop this message and leave the NPC 'talking' until the safety net.
+        /// </summary>
+        [Test]
+        public void EndOfThePlayingAnswer_AfterTheNextTurnIsAnnounced_StillEndsIt()
+        {
+            _handler.OnNewRequest("turn-a");
+            _handler.ProcessBinaryMessage(FirstAudioOfAnAnswer());
+            _handler.OnNewRequest("turn-b");
+
+            _handler.OnAudioStreamEnd(EndOf("turn-a"));
+
+            Assert.IsTrue(CompletesWhenTheBufferRunsEmpty(),
+                "The playing answer lost its own end: the NPC keeps 'talking' until the 15 s safety net.");
+        }
+
+        /// <summary>
+        /// The newest turn can end without any audio (nothing was understood). Its end is then the last message
+        /// that comes, so it still closes whatever is open.
+        /// </summary>
+        [Test]
+        public void EndOfTheNewestTurnWithoutAudio_StillEndsWhatIsOpen()
+        {
+            _handler.OnNewRequest("turn-a");
+            _handler.ProcessBinaryMessage(FirstAudioOfAnAnswer());
+            _handler.OnNewRequest("turn-b");
+
+            _handler.OnAudioStreamEnd(EndOf("turn-b"));
+
+            Assert.IsTrue(CompletesWhenTheBufferRunsEmpty(),
+                "The newest turn ended without audio and nothing else will come: the NPC keeps 'talking' until the 15 s safety net.");
+        }
+
+        /// <summary>
+        /// An answer that waits in the queue behind scripted audio: its own end can arrive before it plays,
+        /// and a late end of an earlier turn must not count as that end.
+        /// </summary>
+        [Test]
+        public void AnswerWaitingInTheQueue_IsEndedByItsOwnTurnOnly()
+        {
+            _handler.OnStreamingAudioStarting += () => false;
+            _handler.OnNewRequest("turn-a");
+            _handler.OnNewRequest("turn-b");
+            _handler.ProcessBinaryMessage(FirstAudioOfAnAnswer());
+
+            _handler.OnAudioStreamEnd(EndOf("turn-a"));
+            Assert.IsFalse(_player.IsServerStreamEnd, "The end of an earlier turn counted as the end of the waiting answer.");
+
+            _handler.OnAudioStreamEnd(EndOf("turn-b"));
+            Assert.IsTrue(_player.IsServerStreamEnd, "The waiting answer lost its own end.");
+        }
+
+        private static AudioStreamEndMessage EndOf(string requestId) => new() { RequestId = requestId };
+
+        private static byte[] FirstAudioOfAnAnswer() => new byte[] { 0x4F, 0x67, 0x67, 0x53, 0, 0, 0, 0 };
+
+        /// <summary>What the player decides when playback runs and the buffer is empty for a moment.</summary>
+        private bool CompletesWhenTheBufferRunsEmpty() =>
+            _player.EvaluateAutoComplete(isPlaybackStarted: true, bufferEmpty: true, timeSinceLastData: 0.01f);
     }
 }

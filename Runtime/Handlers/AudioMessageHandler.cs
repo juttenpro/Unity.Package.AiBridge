@@ -34,6 +34,10 @@ namespace Tsc.AIBridge.Handlers
         private bool _reportedStreamlessAudio = false;
         private bool _interruptionOccurredThisSession = false;
         private string _currentRequestId = null;
+
+        // The turn whose answer opened the last audio stream. Differs from _currentRequestId while an answer
+        // still plays and the next turn is already announced.
+        private string _streamRequestId = null;
         private string _interruptedRequestId = null; // Track which RequestId was interrupted
         private bool _waitingForNewSession = false; // Block all audio until SessionStarted after interruption
         private bool _isBufferingForQueue = false; // True when waiting in queue, data is buffered
@@ -116,6 +120,8 @@ namespace Tsc.AIBridge.Handlers
                 // Only start NEW audio stream on FIRST OGG chunk
                 if (_receivedStreamCount == 1)
                 {
+                    _streamRequestId = _currentRequestId;
+
                     // Check if we should start immediately or buffer for queue
                     bool canStartImmediately = true;
                     if (OnStreamingAudioStarting != null)
@@ -246,6 +252,9 @@ namespace Tsc.AIBridge.Handlers
         /// playback completion deterministically — the player no longer has to guess based
         /// on the buffer-drain timeout (which fired during normal multi-sentence streaming
         /// under network jitter and produced the "Invalid OpusHead signature" parse errors).
+        ///
+        /// Ignored when it belongs to an earlier turn: after two quick presses the server can finish the first
+        /// turn while the second answer already plays, and that answer would stop at the first empty buffer.
         /// </summary>
         public void OnAudioStreamEnd(Tsc.AIBridge.Messages.AudioStreamEndMessage message)
         {
@@ -260,8 +269,25 @@ namespace Tsc.AIBridge.Handlers
                           $"chunks: {message.TotalChunksSent}, bytes: {message.TotalBytesSent}, cancelled: {message.WasCancelled}");
             }
 
+            if (IsFromEarlierTurn(message.RequestId))
+            {
+                Debug.Log($"[{_personaName}] Ignoring AudioStreamEnd of earlier turn {message.RequestId} " +
+                          $"(playing: {_streamRequestId}, newest: {_currentRequestId})");
+                return;
+            }
+
             _audioProcessor?.MarkServerStreamEnd();
         }
+
+        /// <summary>
+        /// The newest turn counts too, not only the one that plays: when it ends without audio, its end is the last
+        /// message that comes and must still close whatever is open.
+        /// </summary>
+        private bool IsFromEarlierTurn(string requestId) =>
+            !string.IsNullOrEmpty(requestId) &&
+            !string.IsNullOrEmpty(_streamRequestId) &&
+            requestId != _streamRequestId &&
+            requestId != _currentRequestId;
 
         /// <summary>
         /// Mark that an interruption has occurred in this session
