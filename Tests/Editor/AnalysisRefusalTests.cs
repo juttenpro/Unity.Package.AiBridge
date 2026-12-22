@@ -127,8 +127,9 @@ namespace Tsc.AIBridge.Tests.Editor
         {
             var tcs = PendRequest("analysis-1");
 
+            // Text where a number belongs: here the parser itself quotes the value in its message.
             _service.OnTextMessage(
-                "{\"type\":\"analysisResponse\",\"requestId\":\"analysis-1\",\"analysis\":{\"said\":\"my knee hurts\"}}");
+                "{\"type\":\"analysisResponse\",\"requestId\":\"analysis-1\",\"timestamp\":\"my knee hurts\"}");
 
             Assert.IsTrue(tcs.Task.IsFaulted, "The rule waits up to 30 seconds for an answer that already arrived.");
             StringAssert.DoesNotContain("knee", tcs.Task.Exception?.InnerException?.Message ?? "", "The caller logs this text; it must not carry the conversation.");

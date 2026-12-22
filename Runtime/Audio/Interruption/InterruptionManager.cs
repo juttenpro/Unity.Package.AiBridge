@@ -824,7 +824,7 @@ namespace Tsc.AIBridge.Audio.Interruption
         /// backend audio (a scripted line plays) it is the newest turn. Returns null when it cannot be
         /// resolved; the caller then sends nothing rather than guessing.
         /// </summary>
-        internal static string ResolveInterruptedTurnId(NpcClientBase interrupted)
+        public static string ResolveInterruptedTurnId(NpcClientBase interrupted)
         {
             if (interrupted == null || !NpcMessageRouter.HasInstance)
                 return null;

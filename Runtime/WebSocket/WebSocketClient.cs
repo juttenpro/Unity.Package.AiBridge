@@ -597,7 +597,7 @@ namespace Tsc.AIBridge.WebSocket
         /// <summary>
         /// Send InterruptionOccurred message (NORMAL interruption - stops TTS, keeps LLM for metadata)
         /// </summary>
-        public async Task SendInterruptionOccurredAsync(InterruptionOccurredMessage message)
+        public virtual async Task SendInterruptionOccurredAsync(InterruptionOccurredMessage message)
         {
             // Ensure connection before sending (follows WebSocketClient pattern)
             if (!await EnsureConnectionAsync())
