@@ -754,15 +754,26 @@ namespace Tsc.AIBridge.Audio.Interruption
                 Debug.Log("[InterruptionManager] Interruption detected - notifying active NPC to stop playback");
             }
 
+            // The NPC that was actually talked over - not whichever one a request was last started for,
+            // which in a room with several speakers is a bystander whose audio must keep running.
+            var interrupted = TurnOwnerClient;
+
+            // Resolve the turn id BEFORE the event and BEFORE stopping the audio.
+            // - The event makes the host start the player's next turn, which must not be the one named here.
+            // - StopAudio raises playback-interrupted, which the client reports as "this turn's audio is
+            //   finished" — and with the backend already done (conversationComplete lands ~200 ms into the
+            //   speech) that releases the turn's routing. The router is what this lookup goes through, so
+            //   asking afterwards asks a table we just cleared, one millisecond earlier: "could not resolve
+            //   its turn id", every single time (session log 2026-09-08 09:39:45.117 release, 09:39:45.118
+            //   failed lookup).
+            var interruptedRequestId = ResolveInterruptedTurnId(interrupted);
+
             // Fire public event for AIBridgeRulesHandler to send PlayerInterruptedNPC to RuleSystem
             OnInterruption?.Invoke();
 
             // Fire event for tests (using null for persona object to avoid dependency)
             OnInterruptionDetectedEvent?.Invoke(null, "Interruption detected");
 
-            // The NPC that was actually talked over - not whichever one a request was last started for,
-            // which in a room with several speakers is a bystander whose audio must keep running.
-            var interrupted = TurnOwnerClient;
             if (interrupted == null)
             {
                 Debug.LogWarning("[InterruptionManager] No NPC client to interrupt");
@@ -773,14 +784,6 @@ namespace Tsc.AIBridge.Audio.Interruption
             {
                 Debug.Log($"[InterruptionManager] Interrupting {interrupted.NpcName}, IsTalking: {interrupted.IsTalking} - stopping its audio");
             }
-
-            // Resolve the turn id BEFORE stopping the audio. StopAudio raises playback-interrupted,
-            // which the client reports as "this turn's audio is finished" — and with the backend already
-            // done (conversationComplete lands ~200 ms into the speech) that releases the turn's routing.
-            // The router is what this lookup goes through, so asking afterwards asks a table we just
-            // cleared, one millisecond earlier: "could not resolve its turn id", every single time
-            // (session log 2026-09-08 09:39:45.117 release, 09:39:45.118 failed lookup).
-            var interruptedRequestId = ResolveInterruptedTurnId(interrupted);
 
             // Stop the NPC's audio playback (stops playback, clears buffer)
             interrupted.StopAudio();
@@ -816,16 +819,20 @@ namespace Tsc.AIBridge.Audio.Interruption
         /// is about to mean strictly "the player's own turn", which would tell the backend to stop TTS on
         /// the player's turn while the client silenced a different NPC.
         ///
-        /// The router knows which turn belongs to which NPC, and one live turn per NPC is the enforced
-        /// invariant, so this lookup is unambiguous. Returns null when it cannot be resolved; the caller
-        /// then sends nothing rather than guessing.
+        /// The turn that is HEARD comes first. The router can hold several turns of one NPC: a turn the player
+        /// abandoned by pressing again stays routed, and the next one can already be registered. Without
+        /// backend audio (a scripted line plays) it is the newest turn. Returns null when it cannot be
+        /// resolved; the caller then sends nothing rather than guessing.
         /// </summary>
         internal static string ResolveInterruptedTurnId(NpcClientBase interrupted)
         {
             if (interrupted == null || !NpcMessageRouter.HasInstance)
                 return null;
 
-            return NpcMessageRouter.Instance.GetActiveRequestForNpc(interrupted.NpcName);
+            var router = NpcMessageRouter.Instance;
+            return router.IsRoutedTo(interrupted.AudibleTurnId, interrupted)
+                ? interrupted.AudibleTurnId
+                : router.GetActiveRequestForNpc(interrupted.NpcName);
         }
     }
 }

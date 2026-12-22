@@ -13,8 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Test (`Tests/Runtime/RequestOrchestratorAudioTests.NpcOpeningLine_SendsTheLlmFallback`).
 - **An NPC speaks with the topP and penalties of its AI API Template.** `ConversationRequest` carried them, but `SessionStart` and the text turn's context did not, so training sessions ran on the provider's defaults while the prompt test in the Editor used the template. **Changes NPC behaviour** for every template with another value than topP 1 and penalties 0. The backend has read the fields since 8322a41.
 - Tests (`RequestOrchestratorAudioTests.TemplateSampling_IsSent`, `SamplingThatIsNotSet_IsNotSent`; `AnalysisServiceLlmFallbackTests.RequestAnalysisAsync_PutsThePenaltiesInTheContext`).
+- **An interruption stops the turn that is heard.** A re-press on the same NPC abandons the previous turn, which stays routed because its audio may still arrive. `NpcMessageRouter.GetActiveRequestForNpc` returned the first turn it found, usually that abandoned one: the backend was told to stop a dead turn and finished the interrupted answer unheard. `ResolveInterruptedTurnId` now takes the turn that is heard (`NpcClientBase.AudibleTurnId`), else the newest, and is asked before `OnInterruption` lets the host start the next turn. The host's listener reactions and reaction terminator use the same lookup and get the newest turn too.
+- Tests (`Tests/Editor/InterruptedTurnIdTests`, `AudioStreamEndDispatchTests.TheHeardTurn_ChangesWithTheAudio_NotWithTheAnnouncement`).
 
 ### Changed
+- `NpcMessageRouter.GetActiveRequestForNpc` returns the newest request of an NPC. New: `NpcMessageRouter.IsRoutedTo`, `NpcClientBase.AudibleTurnId`, `AudioMessageHandler.StreamRequestId`.
 - `ConversationRequest.TopP`, `FrequencyPenalty` and `PresencePenalty` are nullable; null (the new default) is not sent. `AnalysisService.RequestAnalysisAsync` takes optional `frequencyPenalty` and `presencePenalty`.
 
 ## [5.30.0] - 2026-12-15

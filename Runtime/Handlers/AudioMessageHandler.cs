@@ -378,5 +378,11 @@ namespace Tsc.AIBridge.Handlers
         /// Get the current RequestId being processed
         /// </summary>
         public string CurrentRequestId => _currentRequestId;
+
+        /// <summary>
+        /// The turn whose answer opened the last audio stream; null before the first. Not cleared when that
+        /// answer ends: ask NpcMessageRouter whether the turn is still active.
+        /// </summary>
+        public string StreamRequestId => _streamRequestId;
     }
 }

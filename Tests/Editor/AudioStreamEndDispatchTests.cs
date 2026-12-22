@@ -146,6 +146,25 @@ namespace Tsc.AIBridge.Tests.Editor
         }
 
         /// <summary>
+        /// Interrupting stops the turn that is HEARD. While an answer plays and the next turn is already
+        /// announced, those are two different turns.
+        /// </summary>
+        [Test]
+        public void TheHeardTurn_ChangesWithTheAudio_NotWithTheAnnouncement()
+        {
+            _handler.OnNewRequest("turn-a");
+            Assert.IsNull(_handler.StreamRequestId, "nothing has been heard yet");
+
+            _handler.ProcessBinaryMessage(FirstAudioOfAnAnswer());
+            _handler.OnNewRequest("turn-b");
+            Assert.AreEqual("turn-a", _handler.StreamRequestId,
+                "An interruption now would stop the wrong turn: turn-b is announced, turn-a is heard.");
+
+            _handler.ProcessBinaryMessage(FirstAudioOfAnAnswer());
+            Assert.AreEqual("turn-b", _handler.StreamRequestId, "turn-b is heard now");
+        }
+
+        /// <summary>
         /// The newest turn can end without any audio (nothing was understood). Its end is then the last message
         /// that comes, so it still closes whatever is open.
         /// </summary>

@@ -60,6 +60,10 @@ namespace Tsc.AIBridge.Core
         private Dictionary<string, NpcClientBase> _activeNpcsByRequestId;
         private Dictionary<string, NpcClientBase> _npcsByName;
 
+        // When each request was registered. A dictionary has no order: it reuses the place of a removed entry.
+        private readonly Dictionary<string, long> _registrationOrder = new Dictionary<string, long>();
+        private long _registrations;
+
         #endregion
 
         #region Public API
@@ -103,6 +107,7 @@ namespace Tsc.AIBridge.Core
                 foreach (var key in keysToRemove)
                 {
                     _activeNpcsByRequestId.Remove(key);
+                    _registrationOrder.Remove(key);
                 }
 
                 //Debug.Log($"[NpcMessageRouter] Unregistered NPC: {npcName}");
@@ -120,6 +125,7 @@ namespace Tsc.AIBridge.Core
             if (_npcsByName.TryGetValue(npcName, out var npcClient))
             {
                 _activeNpcsByRequestId[requestId] = npcClient;
+                _registrationOrder[requestId] = ++_registrations;
                 //Debug.Log($"[NpcMessageRouter] Set active request {requestId} for NPC: {npcName}");
             }
             else
@@ -199,13 +205,17 @@ namespace Tsc.AIBridge.Core
             if (!string.IsNullOrEmpty(requestId) && _activeNpcsByRequestId.ContainsKey(requestId))
             {
                 _activeNpcsByRequestId.Remove(requestId);
+                _registrationOrder.Remove(requestId);
                 //Debug.Log($"[NpcMessageRouter] Cleared request: {requestId}");
             }
         }
 
         /// <summary>
-        /// Get the active RequestId for a given NPC name.
+        /// Get the NEWEST active RequestId for a given NPC name.
         /// Returns null if the NPC has no active request.
+        ///
+        /// An NPC can have several: a turn the player abandoned by pressing again stays routed, because its
+        /// audio may still arrive. For the turn the player hears, see <see cref="NpcClientBase.AudibleTurnId"/>.
         /// </summary>
         /// <param name="npcName">The name of the NPC</param>
         /// <returns>The active RequestId, or null if not found</returns>
@@ -218,17 +228,22 @@ namespace Tsc.AIBridge.Core
             if (!_npcsByName.TryGetValue(npcName, out var npcClient))
                 return null;
 
-            // Find the RequestId that maps to this NPC client (reverse lookup)
+            // Find the newest RequestId that maps to this NPC client (reverse lookup)
+            string newest = null;
             foreach (var kvp in _activeNpcsByRequestId)
             {
-                if (kvp.Value == npcClient)
-                {
-                    return kvp.Key; // Return the requestId
-                }
+                if (kvp.Value == npcClient &&
+                    (newest == null || _registrationOrder[kvp.Key] > _registrationOrder[newest]))
+                    newest = kvp.Key;
             }
 
-            return null; // No active request for this NPC
+            return newest; // Null: no active request for this NPC
         }
+
+        /// <summary>Whether messages of this request still go to this NPC.</summary>
+        public bool IsRoutedTo(string requestId, NpcClientBase npcClient)
+            => !string.IsNullOrEmpty(requestId) &&
+               _activeNpcsByRequestId.TryGetValue(requestId, out var routed) && routed == npcClient;
 
         /// <summary>
         /// Clear all registrations and reset state.
@@ -237,6 +252,7 @@ namespace Tsc.AIBridge.Core
         public void Reset()
         {
             _activeNpcsByRequestId.Clear();
+            _registrationOrder.Clear();
             _npcsByName.Clear();
             //Debug.Log("[NpcMessageRouter] Reset - all NPCs and requests cleared");
         }

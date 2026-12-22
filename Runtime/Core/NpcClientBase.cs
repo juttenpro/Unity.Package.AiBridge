@@ -88,6 +88,11 @@ namespace Tsc.AIBridge.Core
         public bool IsSpeaking => IsTalking;
 
         /// <summary>
+        /// The turn whose answer the player hears, or heard last. Null when this NPC has played no backend audio.
+        /// </summary>
+        public virtual string AudibleTurnId => _audioMessageHandler?.StreamRequestId;
+
+        /// <summary>
         /// Check if the NPC is currently listening
         /// </summary>
         public bool IsListening { get; protected set; }
