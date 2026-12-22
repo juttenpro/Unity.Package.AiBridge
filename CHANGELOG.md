@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `NpcMessageRouter.GetActiveRequestForNpc` returns the newest request of an NPC. New: `NpcMessageRouter.IsRoutedTo`, `NpcClientBase.AudibleTurnId`, `AudioMessageHandler.StreamRequestId`.
 - `ConversationRequest.TopP`, `FrequencyPenalty` and `PresencePenalty` are nullable; null (the new default) is not sent. `AnalysisService.RequestAnalysisAsync` takes optional `frequencyPenalty` and `presencePenalty`.
+- `WebSocketClient.SendSessionCancelAsync` is virtual, so a test can record which turn the backend is told to stop.
+- Tests: `RequestOrchestratorAudioTests.Cancel_AfterStart_RejectsSubsequentChunks` and `MultipleRequests_Sequential_AudioIsolated` waited for a log text that no longer exists, so they were red on 5.30.0 too. They now assert the SessionCancel itself; the second one covers both `PlayerTurnsAwayPolicy` values.
 
 ## [5.30.0] - 2026-12-15
 

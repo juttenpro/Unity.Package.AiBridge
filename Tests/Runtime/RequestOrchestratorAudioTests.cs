@@ -487,6 +487,7 @@ namespace Tsc.AIBridge.Tests.Runtime
             // Arrange: Start request
             var request = new ConversationRequest
             {
+                RequestId = "cancelled-turn",
                 NpcId = "TestNPC",
                 Messages = new List<ChatMessage>
                 {
@@ -504,8 +505,6 @@ namespace Tsc.AIBridge.Tests.Runtime
             yield return null;
 
             // Act: Cancel session (e.g., RuleSystem rejection or interruption)
-            // Expect error from WebSocket trying to send SessionCancel when not connected
-            LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("Cannot send SessionCancel - not connected"));
             _orchestrator.CancelCurrentSession("Test cancellation");
             yield return null;
 
@@ -517,6 +516,8 @@ namespace Tsc.AIBridge.Tests.Runtime
             // Assert: Only chunk before cancel should be sent
             Assert.AreEqual(1, _mockWebSocket.SentBinaryMessages.Count, "Should only send chunk before cancel");
             CollectionAssert.AreEqual(chunk1, _mockWebSocket.SentBinaryMessages[0]);
+            CollectionAssert.AreEqual(new[] { "cancelled-turn" }, _mockWebSocket.SentSessionCancels,
+                "The backend is not told to stop the cancelled turn: it keeps generating an answer nobody hears");
         }
 
         #endregion
@@ -529,9 +530,13 @@ namespace Tsc.AIBridge.Tests.Runtime
         /// WHY: User may rapidly press PTT multiple times (nervous, testing, or actual usage)
         /// WHAT: Each request should have clean lifecycle, no audio bleeding between requests
         /// SUCCESS: Audio from request N doesn't leak into request N+1
+        ///
+        /// The second request addresses another NPC. Content decides per turn what happens to the first answer: by
+        /// default it finishes (no SessionCancel), with CancelAnswer the backend must stop that turn, and only that one.
         /// </summary>
         [UnityTest]
-        public IEnumerator MultipleRequests_Sequential_AudioIsolated()
+        public IEnumerator MultipleRequests_Sequential_AudioIsolated(
+            [Values(PlayerTurnsAwayPolicy.LetAnswerFinish, PlayerTurnsAwayPolicy.CancelAnswer)] PlayerTurnsAwayPolicy onPlayerTurnsAway)
         {
             // Wait for Unity to call Start() on all components
             yield return null;
@@ -539,6 +544,8 @@ namespace Tsc.AIBridge.Tests.Runtime
             // Arrange & Act: First request
             var request1 = new ConversationRequest
             {
+                RequestId = "first-turn",
+                OnPlayerTurnsAway = onPlayerTurnsAway,
                 NpcId = "TestNPC1",
                 Messages = new List<ChatMessage>
                 {
@@ -558,12 +565,10 @@ namespace Tsc.AIBridge.Tests.Runtime
             _orchestrator.EndAudioRequest();
             yield return null;
 
-            // Second request - will auto-cancel first request if still active
-            // Expect error from WebSocket trying to send SessionCancel when not connected
-            LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("Cannot send SessionCancel - not connected"));
-
+            // Second request, to another NPC
             var request2 = new ConversationRequest
             {
+                RequestId = "second-turn",
                 NpcId = "TestNPC2",
                 Messages = new List<ChatMessage>
                 {
@@ -584,6 +589,9 @@ namespace Tsc.AIBridge.Tests.Runtime
             Assert.AreEqual(2, _mockWebSocket.SentBinaryMessages.Count, "Should send both chunks from separate requests");
             CollectionAssert.AreEqual(chunk1, _mockWebSocket.SentBinaryMessages[0], "First chunk from first request");
             CollectionAssert.AreEqual(chunk2, _mockWebSocket.SentBinaryMessages[1], "Second chunk from second request");
+            var expectedCancels = onPlayerTurnsAway == PlayerTurnsAwayPolicy.CancelAnswer ? new[] { "first-turn" } : new string[0];
+            CollectionAssert.AreEqual(expectedCancels, _mockWebSocket.SentSessionCancels,
+                "The first NPC does not do what content chose for when the player turns to someone else");
         }
 
         #endregion
@@ -1234,6 +1242,7 @@ namespace Tsc.AIBridge.Tests.Runtime
             public List<string> SentJsonMessages { get; } = new List<string>();
             public List<string> SentEndOfSpeechRequests { get; } = new List<string>();
             public List<string> SentEndOfAudioRequests { get; } = new List<string>();
+            public List<string> SentSessionCancels { get; } = new List<string>();
 
             private void Awake()
             {
@@ -1265,6 +1274,12 @@ namespace Tsc.AIBridge.Tests.Runtime
             public override System.Threading.Tasks.Task SendTextInputAsync(Messages.TextInputMessage message)
             {
                 SentTextInputs.Add(message);
+                return System.Threading.Tasks.Task.CompletedTask;
+            }
+
+            public override System.Threading.Tasks.Task SendSessionCancelAsync(Messages.SessionCancelMessage message)
+            {
+                SentSessionCancels.Add(message.RequestId);
                 return System.Threading.Tasks.Task.CompletedTask;
             }
 

@@ -572,7 +572,7 @@ namespace Tsc.AIBridge.WebSocket
         /// <summary>
         /// Send SessionCancel message to cancel a session (EMERGENCY - stops everything)
         /// </summary>
-        public async Task SendSessionCancelAsync(SessionCancelMessage message)
+        public virtual async Task SendSessionCancelAsync(SessionCancelMessage message)
         {
             // Ensure connection before sending (follows WebSocketClient pattern)
             if (!await EnsureConnectionAsync())
