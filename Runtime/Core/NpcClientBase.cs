@@ -93,6 +93,17 @@ namespace Tsc.AIBridge.Core
         public virtual string AudibleTurnId => _audioMessageHandler?.StreamRequestId;
 
         /// <summary>
+        /// The turn the last started playback belongs to, or null when that was a scripted clip, which belongs to
+        /// no turn. Fixed when the sound STARTS and still valid in the handlers of its end: by then the next
+        /// turn may have been announced, and both <see cref="AudibleTurnId"/> and the newest id have moved on.
+        /// </summary>
+        public string PlaybackTurnId { get; private set; }
+
+        /// <summary>This NPC's audio was shut down, so whatever still arrives for it is thrown away.</summary>
+        public bool IsAudioShutDown =>
+            AudioPlayer != null && AudioPlayer.PipelineState == Audio.Playback.AudioPipelineState.ShuttingDown;
+
+        /// <summary>
         /// Check if the NPC is currently listening
         /// </summary>
         public bool IsListening { get; protected set; }
@@ -296,6 +307,7 @@ namespace Tsc.AIBridge.Core
             {
                 AudioPlayer.OnPlaybackStarted.AddListener(() =>
                 {
+                    PlaybackTurnId = AudioPlayer.IsPlayingStream ? AudibleTurnId : null;
                     IsTalking = true;
                     OnAudioStarted?.Invoke();
                     if (enableVerboseLogging)

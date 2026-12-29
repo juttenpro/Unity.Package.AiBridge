@@ -246,9 +246,9 @@ namespace Tsc.AIBridge.Tests.Editor
 
             _orchestrator.RaiseTranscriptionReceived("hallo", "esra-turn");
 
-            Assert.IsTrue(esra.FirstSignalSeen,
+            Assert.IsTrue(IsKnownAlive(esra),
                 "A transcript proves the backend is alive for ITS OWN turn.");
-            Assert.IsFalse(mic.FirstSignalSeen,
+            Assert.IsFalse(IsKnownAlive(mic),
                 "And for no other. Crediting whatever session the orchestrator points at silences that " +
                 "turn's watchdog and masks the dead one.");
         }
@@ -263,7 +263,7 @@ namespace Tsc.AIBridge.Tests.Editor
             LogAssert.Expect(LogType.Warning, new Regex("without a RequestId"));
             _orchestrator.RaiseTranscriptionReceived("hallo", null);
 
-            Assert.IsFalse(mic.FirstSignalSeen,
+            Assert.IsFalse(IsKnownAlive(mic),
                 "No id means no proof of life for any turn — never fall back to the current session.");
         }
 
@@ -276,7 +276,7 @@ namespace Tsc.AIBridge.Tests.Editor
 
             _orchestrator.RaiseTranscriptionReceived("hallo", "already-finished");
 
-            Assert.IsFalse(mic.FirstSignalSeen);
+            Assert.IsFalse(IsKnownAlive(mic));
         }
 
         [Test]
@@ -304,10 +304,10 @@ namespace Tsc.AIBridge.Tests.Editor
 
             _orchestrator.MarkAudioStreamReceived("esra-turn");
 
-            Assert.IsTrue(esra.FirstSignalSeen,
+            Assert.IsTrue(IsKnownAlive(esra),
                 "Audio proves the backend is alive for the turn whose audio it is — crediting the " +
                 "microphone's turn instead silences that turn's watchdog and masks the dead one.");
-            Assert.IsFalse(mic.FirstSignalSeen);
+            Assert.IsFalse(IsKnownAlive(mic));
             Assert.AreEqual(1, esra.StreamsReceived);
             Assert.AreEqual(0, _orchestrator.GetStreamsReceived("mic-turn"),
                 "The microphone's turn produced no audio and must not be marked as if it had — that flag " +
@@ -322,7 +322,7 @@ namespace Tsc.AIBridge.Tests.Editor
             LogAssert.Expect(LogType.Warning, new Regex("Audio started for an unnamed turn"));
             _orchestrator.MarkAudioStreamReceived(null);
 
-            Assert.IsFalse(mic.FirstSignalSeen,
+            Assert.IsFalse(IsKnownAlive(mic),
                 "No id means no proof of life for any particular turn — never fall back to the microphone's.");
             Assert.AreEqual(0, _orchestrator.GetStreamsReceived("mic-turn"));
         }
@@ -335,9 +335,15 @@ namespace Tsc.AIBridge.Tests.Editor
 
             _orchestrator.MarkAudioStreamReceived("already-finished");
 
-            Assert.IsFalse(mic.FirstSignalSeen);
+            Assert.IsFalse(IsKnownAlive(mic));
             Assert.AreEqual(0, _orchestrator.GetStreamsReceived("mic-turn"));
         }
+
+        /// <summary>The turn is not over, and still nobody gives up on it however long it takes.</summary>
+        private bool IsKnownAlive(ConversationSession session) =>
+            _orchestrator.HasLiveTurnForNpc(session.NpcId) &&
+            _orchestrator.EvaluateTurnWatchdogFor(session.RequestId, 1000f) ==
+            RequestOrchestrator.TurnWatchdogVerdict.StopWatching;
 
         private ConversationSession Track(string requestId)
         {

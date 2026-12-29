@@ -4,6 +4,30 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.31.0] - 2026-12-29
+
+### Added
+- **One clear end for every conversation turn.** `RequestOrchestrator.TurnEnded` is raised exactly once per turn, when it is certain that the player hears nothing (more) of it, with one reason (`TurnEndReason`). The new class `ConversationTurns` keeps these rules; the orchestrator no longer has four places that decide it. One log line per end: id, NPC, reason, duration, no conversation text.
+- `NpcClientBase.PlaybackTurnId`: the turn whose sound started last, fixed at that moment; null for a scripted clip. `NpcClientBase.IsAudioShutDown`, `StreamingAudioPlayer.IsPlayingStream`.
+- `NotifyTurnAudioFinished(requestId, wasInterrupted)` returns whether it ended the turn.
+
+### Changed
+- **An NPC is busy until its sound stops**, not until the backend is done (about 200 ms after the first sound). A second line is refused for that long, `OnNpcFreed` comes later, and `CancelLiveTurnForNpc` finds a line that is still being heard. **Changes behaviour**: a host that replaces a line really cuts it off, and a host that queues one really waits.
+- **A line that waits in the send queue keeps its NPC busy too.** `HasLiveTurnForNpc` counts every open turn of the NPC. Two lines for one NPC in the same rule round now follow the host's play mode; before, the second one was refused.
+- **`CancelLiveTurnForNpc` ends all open turns of the NPC**, waiting ones included, as `Replaced`. New optional argument `silence`: the host's own way to stop the sound. It runs after the turns are marked as replaced and before they end, so a line that starts because of such an end is not silenced again. A turn that was never sent gets no SessionCancel.
+- **A host that plays sound must report its begin and end** (`MarkAudioStreamReceived`, `NotifyTurnAudioFinished`) with `PlaybackTurnId`. A host that asks for no voice reports nothing; its turns end when the backend is done.
+
+### Fixed
+- Turns that were given up on (pressed again, refused, connection lost, start failed) now end too. Before, nobody was told.
+- Sound that the backend sent and that never starts ends the turn after 20 seconds, with a warning. Pause and other speech of the same NPC do not count.
+- A rule that silences an NPC just before its first sound ends that turn at once.
+- **A replaced line is reported as `Replaced`, also right before its first sound.** It ended as `Interrupted` when the player class reported the stop first.
+- **The first-signal watchdog no longer gives up on a healthy answer after the player turned to another NPC.** Whether the backend answered was kept on the microphone's turn; `ConversationTurns` now keeps it per turn.
+- **EndOfAudio goes to the turn that was spoken**, also when the player turns to another NPC while it is being sent, and that turn always gets its watchdog. A turn that was cancelled meanwhile gets no more messages. Turning away at that moment no longer logs a NullReferenceException as an error.
+- **A line that cannot be sent ends at once** as `Failed`, instead of after 120 seconds: `SendTextInputAsync` only logs a missing connection. A line that waits for the connection to be made is left alone.
+- A connection that is lost while the answer sounds no longer raises `OnSttFailed`: the player was understood.
+- Tests: `ConversationTurnsTests`, `TurnEndSequenceTests`, `PlaybackTurnIdTests`, `TurnTakeoverTests`, `SpeechEndDeliveryTests`.
+
 ## [5.30.1] - 2026-12-22
 
 ### Fixed

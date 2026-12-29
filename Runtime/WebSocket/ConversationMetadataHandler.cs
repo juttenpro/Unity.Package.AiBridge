@@ -215,6 +215,9 @@ namespace Tsc.AIBridge.WebSocket
                         LastRequestId = aiMsg.RequestId;
                     }
                     
+                    if (RequestOrchestrator.HasInstance)
+                        RequestOrchestrator.Instance.MarkAnswerReceived(aiMsg.RequestId);
+
                     // Extract interruption metadata from LLM response if present
                     ExtractInterruptionMetadata(aiMsg);
                     
@@ -311,6 +314,12 @@ namespace Tsc.AIBridge.WebSocket
                     if (RequestOrchestrator.HasInstance)
                     {
                         var orchestrator = RequestOrchestrator.Instance;
+
+                        // First, and for every turn: the chunk count decides whether sound still comes, and a
+                        // turn the player turned away from is not live any more but still has to end.
+                        orchestrator.NotifyBackendFinished(completeRequestId,
+                            completeMsg.Metrics?.AudioChunksSent, completeMsg.WasInterrupted);
+
                         // Act on a completion for any turn that is still LIVE, and on nothing else.
                         //
                         // This used to compare against the microphone's session, because the cleanup hook

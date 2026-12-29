@@ -2,6 +2,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Tsc.AIBridge.Audio.Capture;
 using Tsc.AIBridge.Observability;
 using UnityEngine;
@@ -130,6 +131,13 @@ namespace Tsc.AIBridge.Core
         /// </summary>
         public event Action<string> OnNpcFreed;
 
+        /// <summary>
+        /// A turn is over: it is certain that the player hears nothing (more) of it. Raised exactly once for
+        /// every turn that was started, whatever ended it, and before <see cref="OnNpcFreed"/>. The turn is no
+        /// longer open at that moment. Not raised when the scene goes away.
+        /// </summary>
+        public event Action<TurnEnded> TurnEnded;
+
         #endregion
 
         #region Private Fields
@@ -145,12 +153,13 @@ namespace Tsc.AIBridge.Core
         // makes the set of live turns addressable and — the actual work — forces the inventory of exits
         // to be complete before the watchdog and the mic/turn split start depending on it.
         // See Docs/Architecture/Concurrent-Turns-Plan.md, steps 6, 8, 11 and 12.
-        // Per-turn routing teardown bookkeeping — see NotifyTurnAudioFinished.
-        private readonly Dictionary<string, TurnRoutingState> _routingTeardown =
-            new Dictionary<string, TurnRoutingState>();
-
+        // It answers one question: may a message for this turn still change its bookkeeping. That is over at
+        // conversationComplete, while the NPC is usually still talking. When a turn is OVER, and whether its
+        // NPC is busy, is decided by _turns.
         private readonly Dictionary<string, ConversationSession> _liveSessions =
             new Dictionary<string, ConversationSession>();
+
+        private readonly ConversationTurns _turns;
         private INpcConfiguration _activeNpcConfig;
         private NpcClientBase _activeNpcClient; // Cache to avoid FindObjectsByType
         private bool _isProcessingRequest; // Queue management - prevents concurrent request STARTS
@@ -198,6 +207,12 @@ namespace Tsc.AIBridge.Core
         #endregion
 
         #region Unity Lifecycle
+
+        public RequestOrchestrator()
+        {
+            _turns = new ConversationTurns(() => Time.realtimeSinceStartup);
+            _turns.Ended += OnTurnEnded;
+        }
 
         private void Awake()
         {
@@ -311,13 +326,16 @@ namespace Tsc.AIBridge.Core
                 Debug.LogWarning($"[RequestOrchestrator] Active turn aborted — {context}");
                 _isRequestActive = false;
 
-                RaiseSttFailed(new AIBridge.Messages.NoTranscriptMessage
-                {
-                    RequestId = _micSession?.RequestId,
-                    Reason = "ConnectionLost",
-                    AudioDuration = 0,
-                    SttProvider = "none"
-                });
+                // An answer that can be heard ends by itself, and the rules hear about that. "No speech" on top
+                // of it lets the rules react at once, right through the sentence the player is listening to.
+                if (!_turns.IsAudible(_micSession?.RequestId))
+                    RaiseSttFailed(new AIBridge.Messages.NoTranscriptMessage
+                    {
+                        RequestId = _micSession?.RequestId,
+                        Reason = "ConnectionLost",
+                        AudioDuration = 0,
+                        SttProvider = "none"
+                    }, TurnEndReason.Failed);
             }
 
             // Clear stale session state so the next PTT on the SAME NPC starts clean. Without this the
@@ -332,6 +350,7 @@ namespace Tsc.AIBridge.Core
             ForceReleaseTurnRouting(abortedRequestId);
             _micSession = null;
             _isProcessingRequest = false;
+            _turns.BreakOff(abortedRequestId, TurnEndReason.Failed);
         }
 
         /// <summary>
@@ -351,12 +370,13 @@ namespace Tsc.AIBridge.Core
                 return;
             }
 
-            if (_liveSessions.ContainsKey(requestId))
+            if (_liveSessions.ContainsKey(requestId) || _turns.IsOpen(requestId))
             {
                 Debug.LogWarning($"[RequestOrchestrator] Turn {requestId} failed — {context}. " +
                                  "The microphone's own turn is untouched.");
                 ReleaseLiveSession(requestId);
                 ForceReleaseTurnRouting(requestId);
+                _turns.BreakOff(requestId, TurnEndReason.Failed);
             }
         }
 
@@ -366,6 +386,11 @@ namespace Tsc.AIBridge.Core
         /// </summary>
         private void AbortAllLiveTurns(string context)
         {
+            // Wider than the live set: a turn still waiting to be sent, and one the player turned away from
+            // while its answer was coming, die with the connection too.
+            foreach (var requestId in _turns.TurnsNeedingBackend())
+                FailTurn(requestId, context);
+
             foreach (var requestId in new List<string>(_liveSessions.Keys))
                 FailTurn(requestId, context);
 
@@ -606,6 +631,7 @@ namespace Tsc.AIBridge.Core
                 Debug.LogError($"[RequestOrchestrator] Cannot start a turn for '{npcConfig.Id}' without a " +
                                "ConversationRequest — it carries this turn's messages, voice settings and " +
                                "context-cache name. Start turns through StartConversationRequest.");
+                RefuseStart(requestId, npcConfig, spokenByPlayer: true);
                 return;
             }
 
@@ -613,6 +639,7 @@ namespace Tsc.AIBridge.Core
             if (_npcProvider == null)
             {
                 Debug.LogError("[RequestOrchestrator] No NPC provider configured! Set 'npcProviderComponent' in Inspector to a component implementing INpcProvider (e.g., AIBridgeRulesHandler).");
+                RefuseStart(requestId, npcConfig, spokenByPlayer: true);
                 return;
             }
 
@@ -624,6 +651,7 @@ namespace Tsc.AIBridge.Core
             if (npcClient == null)
             {
                 Debug.LogError($"[RequestOrchestrator] NPC provider returned null for NPC ID: '{npcConfig.Id}'. Check that NPC client exists in scene and matches this ID.");
+                RefuseStart(requestId, npcConfig, spokenByPlayer: true);
                 return;
             }
 
@@ -718,6 +746,7 @@ namespace Tsc.AIBridge.Core
                 Debug.LogError($"[RequestOrchestrator] Cannot start a turn for '{npcConfig.Id}' without a " +
                                "ConversationRequest — it carries this turn's messages, voice settings and " +
                                "context-cache name. Start turns through StartConversationRequest.");
+                RefuseStart(requestId, npcConfig, spokenByPlayer: false);
                 return;
             }
 
@@ -725,6 +754,7 @@ namespace Tsc.AIBridge.Core
             if (_npcProvider == null)
             {
                 Debug.LogError("[RequestOrchestrator] No NPC provider configured! Set 'npcProviderComponent' in Inspector to a component implementing INpcProvider (e.g., AIBridgeRulesHandler).");
+                RefuseStart(requestId, npcConfig, spokenByPlayer: false);
                 return;
             }
 
@@ -736,6 +766,7 @@ namespace Tsc.AIBridge.Core
             if (npcClient == null)
             {
                 Debug.LogError($"[RequestOrchestrator] NPC provider returned null for NPC ID: '{npcConfig.Id}'. Check that NPC client exists in scene and matches this ID.");
+                RefuseStart(requestId, npcConfig, spokenByPlayer: false);
                 return;
             }
 
@@ -766,9 +797,22 @@ namespace Tsc.AIBridge.Core
                 Messages = messages,
             };
 
+            _turns.Queue(new ConversationSession(npcClient.NpcName, request.RequestId, npcConfig.Id,
+                conversationRequest.OnPlayerTurnsAway), spokenByPlayer: false);
             _textRequestQueue.Enqueue(request);
             if (enableVerboseLogging)
                 Debug.Log($"[RequestOrchestrator] Text request queued. Queue size: {_textRequestQueue.Count}");
+        }
+
+        /// <summary>
+        /// A start that cannot go ahead is a turn that ends at once. Returning quietly left the rule that asked
+        /// for it waiting on an end that never came.
+        /// </summary>
+        private void RefuseStart(string requestId, INpcConfiguration npcConfig, bool spokenByPlayer)
+        {
+            var session = new ConversationSession(npcConfig.Name, requestId, npcConfig.Id);
+            _turns.Queue(session, spokenByPlayer);
+            _turns.BreakOff(session.RequestId, TurnEndReason.Failed);
         }
 
         /// <summary>
@@ -790,7 +834,10 @@ namespace Tsc.AIBridge.Core
         /// <summary>
         /// Cancel the current session
         /// </summary>
-        public void CancelCurrentSession(string reason = "User cancelled", bool cancelBackendAnswer = true)
+        public void CancelCurrentSession(string reason = "User cancelled", bool cancelBackendAnswer = true) =>
+            CancelMicrophoneTurn(reason, cancelBackendAnswer, TurnEndReason.Cancelled);
+
+        private void CancelMicrophoneTurn(string reason, bool cancelBackendAnswer, TurnEndReason endReason)
         {
             if (_micSession != null)
             {
@@ -841,6 +888,13 @@ namespace Tsc.AIBridge.Core
                 // Notify listeners that there's no active NPC anymore
                 OnActiveNpcChanged?.Invoke(null, null);
                 _isRequestActive = false;
+
+                // The turn itself ends here too, unless its answer is still coming: then it ends when that
+                // was heard. An answer can only come when the player finished speaking; the microphone has
+                // left this turn, so one that was still being spoken into would stay open for ever.
+                // Last, because a listener may start the next turn at once.
+                if (cancelBackendAnswer || !_turns.CanFinishByItself(requestIdToCancel))
+                    _turns.BreakOff(requestIdToCancel, endReason);
             }
         }
 
@@ -886,6 +940,15 @@ namespace Tsc.AIBridge.Core
             }
 
             _ = InterruptionOccurredOnBackendAsync(requestId, reason);
+
+            // Normally the sound that stops ends the turn, or the backend's completion does. A turn whose
+            // completion is already in and whose sound was not heard yet gets neither: that sound is dropped.
+            // Not for a turn that is being replaced: CancelLiveTurnForNpc ends it once the NPC is silent.
+            if (_turns.IsWaitingForSound(requestId) && !_turns.IsBeingReplaced(requestId))
+            {
+                _turns.BreakOff(requestId, TurnEndReason.Interrupted);
+                ReleaseTurnRoutingIfSettled(requestId);
+            }
         }
 
         /// <summary>
@@ -918,7 +981,9 @@ namespace Tsc.AIBridge.Core
         }
 
         /// <summary>
-        /// Whether this turn has been started and not yet completed, cancelled, failed or displaced.
+        /// Whether this turn has been started and not yet completed, cancelled, failed or displaced. False from
+        /// conversationComplete on, while the NPC may still be speaking: for that, ask
+        /// <see cref="HasLiveTurnForNpc"/>.
         /// </summary>
         public bool IsTurnLive(string requestId)
             => !string.IsNullOrEmpty(requestId) && _liveSessions.ContainsKey(requestId);
@@ -934,30 +999,43 @@ namespace Tsc.AIBridge.Core
         /// </summary>
         private void SetMicSession(ConversationSession session)
         {
-            if (_micSession != null && _micSession.RequestId != session.RequestId)
+            // The new turn holds the NPC before the older ones end, so the NPC is never reported free in between.
+            var previous = _micSession;
+            _micSession = session;
+            _liveSessions[session.RequestId] = session;
+            _turns.Begin(session, spokenByPlayer: true);
+
+            if (previous != null && previous.RequestId != session.RequestId)
             {
                 if (enableVerboseLogging)
-                    Debug.Log($"[RequestOrchestrator] Microphone turn {_micSession.RequestId} displaced by " +
+                    Debug.Log($"[RequestOrchestrator] Microphone turn {previous.RequestId} displaced by " +
                               $"{session.RequestId} (no backend cancel — same-NPC re-press) — releasing the displaced turn.");
 
-                ReleaseLiveSession(_micSession.RequestId);
+                DisplaceTurn(previous.RequestId);
             }
 
             // The player pressing to talk at an NPC who is already answering is barge-in, and the
             // player's own action always wins: the older turn is released rather than the press refused.
             // The mirror case in RegisterLiveSession goes the other way for exactly the same reason —
             // there it is a background rule that loses, not the person holding the button.
-            var displaced = FindOtherLiveTurnForNpc(session.NpcId, session.RequestId);
-            if (displaced != null)
+            foreach (var displaced in _turns.OpenTurnsOf(session.NpcId, session.RequestId))
             {
-                Debug.LogWarning($"[RequestOrchestrator] '{session.NpcId}' still had a live turn ({displaced}) " +
-                                 $"when the player pressed to talk ({session.RequestId}). Releasing the older one — " +
-                                 "one NPC cannot decode two turns at once, and the player's press wins.");
-                ReleaseLiveSession(displaced);
+                if (IsTurnLive(displaced))
+                    Debug.LogWarning($"[RequestOrchestrator] '{session.NpcId}' still had a live turn ({displaced}) " +
+                                     $"when the player pressed to talk ({session.RequestId}). Releasing the older one — " +
+                                     "one NPC cannot decode two turns at once, and the player's press wins.");
+                DisplaceTurn(displaced);
             }
+        }
 
-            _micSession = session;
-            _liveSessions[session.RequestId] = session;
+        /// <summary>
+        /// The player's press takes over from this turn. Can it still be heard, then this is an interruption
+        /// and it ends when the sound stops. Otherwise it ends now, silently: the new turn is already running.
+        /// </summary>
+        private void DisplaceTurn(string requestId)
+        {
+            ReleaseLiveSession(requestId);
+            _turns.BreakOff(requestId, _turns.IsAudible(requestId) ? TurnEndReason.Interrupted : TurnEndReason.Displaced);
         }
 
         /// <summary>
@@ -984,100 +1062,105 @@ namespace Tsc.AIBridge.Core
         /// <returns>False when the turn was refused and must not be sent.</returns>
         private bool RegisterLiveSession(ConversationSession session)
         {
-            var conflicting = FindOtherLiveTurnForNpc(session.NpcId, session.RequestId);
+            // Usually known already, from the moment it was asked for. A refused turn has to end as well.
+            _turns.Queue(session, spokenByPlayer: false);
+
+            var conflicting = _turns.TurnHolding(session.NpcId, session.RequestId);
             if (conflicting != null)
             {
                 Debug.LogWarning($"[RequestOrchestrator] Refusing turn {session.RequestId}: '{session.NpcId}' " +
                                  $"already has a live turn ({conflicting}) and cannot decode two at once. " +
                                  "The running turn keeps the NPC; this one is dropped before anything is sent.");
+                _turns.BreakOff(session.RequestId, TurnEndReason.Failed);
                 return false;
             }
 
             _liveSessions[session.RequestId] = session;
+            _turns.Begin(session, spokenByPlayer: false);
             return true;
         }
 
         /// <summary>
-        /// The RequestId of another live turn belonging to <paramref name="npcId"/> that still OCCUPIES
-        /// that NPC, or null. Null or empty npcId means "cannot tell", which must never look like a
-        /// conflict.
+        /// Whether <paramref name="npcId"/> has a turn that has not ended: it waits to be sent, is thinking, or
+        /// can still be heard. Asked by the RuleSystem side BEFORE it mints a turn id, so a second
+        /// character-speaks-first line for the same NPC follows its play mode while nothing has been registered
+        /// yet. A waiting turn counts: it is sent a frame later, and then the second line would be refused.
         ///
-        /// A turn whose audio has already finished playing is skipped. It is still live — the backend
-        /// may not be done with it, and its messages still have to route — but it no longer holds the
-        /// decoder, the streaming player or the metadata slot, which is the entire reason one NPC can
-        /// only run one turn at a time. Counting it as a conflict made the release of the NPC depend on
-        /// a backend message arriving: when conversationComplete was missing or late, the NPC could
-        /// speak exactly one character-speaks-first line and every later one was refused for the rest
-        /// of the scene (2026-09-10 — the text-only backend path sent none at all).
+        /// Not the same as <see cref="IsTurnLive"/>, which stops at conversationComplete, about 200 ms after
+        /// the first audio chunk. Using that made a talking NPC look free, so a queued line cut it off.
         /// </summary>
-        private string FindOtherLiveTurnForNpc(string npcId, string exceptRequestId)
-        {
-            if (string.IsNullOrEmpty(npcId))
-                return null;
-
-            foreach (var live in _liveSessions)
-            {
-                if (live.Value.NpcId == npcId && live.Key != exceptRequestId &&
-                    !live.Value.AudioPlaybackFinished)
-                    return live.Key;
-            }
-
-            return null;
-        }
+        public bool HasLiveTurnForNpc(string npcId) => _turns.OpenTurnsOf(npcId).Count > 0;
 
         /// <summary>
-        /// Whether <paramref name="npcId"/> has a turn in flight right now. Asked by the RuleSystem side
-        /// BEFORE it mints a turn id, so a second character-speaks-first line for the same NPC is
-        /// dropped while nothing has been registered, adopted or flagged as awaiting a response yet.
-        /// </summary>
-        public bool HasLiveTurnForNpc(string npcId) => FindOtherLiveTurnForNpc(npcId, null) != null;
-
-        /// <summary>
-        /// Ends the turn that occupies <paramref name="npcId"/> so a new line can take its place (play
-        /// mode Replace). The backend is told to stop generating, and the turn is released together
-        /// with its routing: after a cancel no more audio for it is wanted.
+        /// Ends every turn <paramref name="npcId"/> has at this moment, waiting ones included, so a new line can
+        /// take its place (play mode Replace). The backend is told to stop generating, and a turn is released
+        /// together with its routing: after a cancel no more audio for it is wanted.
         ///
         /// The player's own microphone turn counts too. Cutting off a player who talks too long is
         /// exactly what content uses this for, so that turn goes through <see cref="CancelCurrentSession"/>,
         /// which also stops the recording.
         ///
-        /// Stops nothing that is already playing: the caller silences the NPC itself, before calling
-        /// this — the interrupted reaction still has to report finished under its own turn id.
+        /// Each of these turns ends as Replaced. An end can start a follow-up line of the same NPC at once; that
+        /// line is not cancelled, so ask <see cref="HasLiveTurnForNpc"/> again before starting the new one.
         /// </summary>
-        /// <returns>The cancelled turn's id, or null when nothing occupied the NPC.</returns>
-        public string CancelLiveTurnForNpc(string npcId, string reason)
+        /// <param name="silence">Stops what the NPC is playing; this class does not reach the player. Called
+        /// between giving the turns their reason and ending them. Earlier, stopping the sound would end a turn as
+        /// interrupted; later, it would throw away the sound of a follow-up line.</param>
+        /// <returns>The first turn that was cancelled here, or null when nothing was left to cancel.</returns>
+        public string CancelLiveTurnForNpc(string npcId, string reason, Action silence = null)
         {
-            var requestId = FindOtherLiveTurnForNpc(npcId, null);
-            if (requestId == null)
-                return null;
+            var replaced = _turns.OpenTurnsOf(npcId);
+            foreach (var requestId in replaced)
+                _turns.WillBeReplaced(requestId);
 
+            silence?.Invoke();
+
+            string firstCancelled = null;
+            foreach (var requestId in replaced)
+            {
+                // Its sound stopped just now, and that ended it.
+                if (!_turns.IsOpen(requestId))
+                    continue;
+
+                firstCancelled ??= requestId;
+                ReplaceTurn(requestId, npcId, reason);
+            }
+
+            return firstCancelled;
+        }
+
+        private void ReplaceTurn(string requestId, string npcId, string reason)
+        {
             if (enableVerboseLogging)
                 Debug.Log($"[RequestOrchestrator] Cancelling turn {requestId} of '{npcId}': {reason}");
 
             if (_micSession != null && _micSession.RequestId == requestId)
             {
-                CancelCurrentSession(reason);
-                return requestId;
+                CancelMicrophoneTurn(reason, cancelBackendAnswer: true, TurnEndReason.Replaced);
+                return;
             }
 
-            _ = CancelSessionOnBackendAsync(requestId, reason);
+            if (!_turns.IsWaitingToBeSent(requestId))
+                _ = CancelSessionOnBackendAsync(requestId, reason);
+
             ReleaseLiveSession(requestId);
             ForceReleaseTurnRouting(requestId);
-            return requestId;
+            _turns.BreakOff(requestId, TurnEndReason.Replaced);
         }
 
         /// <summary>
-        /// Raises <see cref="OnNpcFreed"/> when <paramref name="npcId"/> was occupied before a release
-        /// and is not any more. Comparing before and after keeps it to one report per transition: a
-        /// turn whose playback already freed the NPC is released again by its completion, and a second
-        /// report would start a second queued line.
+        /// The one place where a turn's end leaves this class. The NPC is reported free last, and only when no
+        /// other turn holds it: a listener of the end may already have started the next one.
         /// </summary>
-        private void RaiseNpcFreedIfReleased(string npcId, bool wasOccupied)
+        private void OnTurnEnded(TurnEnded turn)
         {
-            if (!wasOccupied || string.IsNullOrEmpty(npcId) || HasLiveTurnForNpc(npcId))
-                return;
+            Debug.Log($"[RequestOrchestrator] Turn {turn.RequestId} of '{turn.NpcName}' ended: {turn.Reason}, " +
+                      $"heard: {turn.WasHeard}, after {turn.DurationSeconds:F1}s.");
 
-            OnNpcFreed?.Invoke(npcId);
+            TurnEnded?.Invoke(turn);
+
+            if (!string.IsNullOrEmpty(turn.NpcId) && !HasLiveTurnForNpc(turn.NpcId))
+                OnNpcFreed?.Invoke(turn.NpcId);
         }
 
         /// <summary>
@@ -1102,7 +1185,7 @@ namespace Tsc.AIBridge.Core
         ///   told, so the TTS ran to completion unheard and at cost. It is also what
         ///   `NpcAudioPlayer.SendPauseStream` / `SendResumeStream` consult.
         ///
-        /// Both are released by <see cref="ReleaseTurnRouting"/>, at the moment the turn's audio is
+        /// Both are released by <see cref="ReleaseTurnRoutingIfSettled"/>, at the moment the turn's audio is
         /// genuinely finished — or immediately on the paths where no audio can still arrive.
         ///
         /// And with <see cref="PlayerTurnsAwayPolicy.LetAnswerFinish"/> the whole point is that an
@@ -1110,17 +1193,13 @@ namespace Tsc.AIBridge.Core
         /// </summary>
         private void ReleaseLiveSession(string requestId)
         {
-            if (string.IsNullOrEmpty(requestId) || !_liveSessions.TryGetValue(requestId, out var session))
-                return;
-
-            var wasOccupied = HasLiveTurnForNpc(session.NpcId);
-            _liveSessions.Remove(requestId);
-            RaiseNpcFreedIfReleased(session.NpcId, wasOccupied);
+            if (!string.IsNullOrEmpty(requestId))
+                _liveSessions.Remove(requestId);
         }
 
         /// <summary>
-        /// Records that this turn's audio has finished playing, and stops routing it if the backend is
-        /// also done with it.
+        /// Records that this turn's audio has finished playing, which ends the turn, and stops routing it if
+        /// the backend is also done with it.
         ///
         /// **Playback ending is NOT on its own proof that no more audio can arrive**, and assuming it was
         /// ended a lesson. A same-NPC re-press displaces the previous turn WITHOUT cancelling it on the
@@ -1135,23 +1214,15 @@ namespace Tsc.AIBridge.Core
         /// audio can possibly arrive — an explicit backend cancel, a timeout, a dead socket — call
         /// <see cref="ForceReleaseTurnRouting"/> instead.
         /// </summary>
-        public void NotifyTurnAudioFinished(string requestId)
+        /// <param name="requestId">The turn whose sound it was: <see cref="NpcClientBase.PlaybackTurnId"/>.
+        /// Null for a scripted clip, which belongs to no turn and ends none.</param>
+        /// <param name="wasInterrupted">The sound was cut short.</param>
+        /// <returns>True when this ended the turn, so <see cref="TurnEnded"/> was raised for it.</returns>
+        public bool NotifyTurnAudioFinished(string requestId, bool wasInterrupted = false)
         {
-            if (string.IsNullOrEmpty(requestId))
-                return;
-
-            // The NPC is free to speak again from here, whatever the backend still has to say about
-            // this turn — see FindOtherLiveTurnForNpc.
-            if (_liveSessions.TryGetValue(requestId, out var session))
-            {
-                var wasOccupied = HasLiveTurnForNpc(session.NpcId);
-                session.AudioPlaybackFinished = true;
-                RaiseNpcFreedIfReleased(session.NpcId, wasOccupied);
-            }
-
-            var state = RoutingStateFor(requestId);
-            state.PlaybackFinished = true;
-            ReleaseTurnRoutingIfSettled(requestId, state);
+            var ended = _turns.SoundEnded(requestId, wasInterrupted);
+            ReleaseTurnRoutingIfSettled(requestId);
+            return ended;
         }
 
         /// <summary>
@@ -1163,43 +1234,43 @@ namespace Tsc.AIBridge.Core
             if (string.IsNullOrEmpty(requestId))
                 return;
 
-            _routingTeardown.Remove(requestId);
+            _turns.RoutingStopped(requestId);
             StopRoutingTurn(requestId, "no further audio is possible");
         }
 
-        /// <summary>Called from the completion hook: the backend is finished with this turn.</summary>
-        private void MarkTurnFinishedByBackend(string requestId)
+        /// <summary>
+        /// The backend's own account of a finished turn. Taken for every turn that has not ended, also one the
+        /// player turned away from: its answer is still to be heard, or still has to end.
+        /// </summary>
+        /// <param name="audioChunksSent">Null when the backend did not report it.</param>
+        public void NotifyBackendFinished(string requestId, int? audioChunksSent, bool wasInterrupted)
         {
-            if (string.IsNullOrEmpty(requestId))
-                return;
+            var npcId = _turns.OpenSession(requestId)?.NpcId;
+            if (_turns.BackendDone(requestId, audioChunksSent, wasInterrupted, CanPlayTurnAudio(npcId)))
+                StartCoroutine(PromisedSoundWatchdog(requestId, npcId));
 
-            var state = RoutingStateFor(requestId);
-            state.FinishedByBackend = true;
-            ReleaseTurnRoutingIfSettled(requestId, state);
+            ReleaseTurnRoutingIfSettled(requestId);
         }
 
-        private TurnRoutingState RoutingStateFor(string requestId)
-        {
-            if (!_routingTeardown.TryGetValue(requestId, out var state))
-            {
-                state = new TurnRoutingState();
-                _routingTeardown[requestId] = state;
-            }
+        /// <summary>Called from the completion hooks, after which only the sound can still end this turn.</summary>
+        private void MarkTurnFinishedByBackend(string requestId) =>
+            NotifyBackendFinished(requestId, audioChunksSent: null, wasInterrupted: false);
 
-            return state;
+        /// <summary>
+        /// False only when we know this NPC throws its audio away: its pipeline was shut down (the closed coach).
+        /// </summary>
+        private bool CanPlayTurnAudio(string npcId)
+        {
+            var client = string.IsNullOrEmpty(npcId) ? null : _npcProvider?.GetNpcClient(npcId);
+            return client == null || !client.IsAudioShutDown;
         }
 
-        private void ReleaseTurnRoutingIfSettled(string requestId, TurnRoutingState state)
+        private void ReleaseTurnRoutingIfSettled(string requestId)
         {
-            if (!state.FinishedByBackend || !state.PlaybackFinished)
-            {
-                if (enableVerboseLogging)
-                    Debug.Log($"[RequestOrchestrator] Keeping routing for {requestId} — backend done: " +
-                              $"{state.FinishedByBackend}, audio played: {state.PlaybackFinished}.");
+            if (!_turns.IsRoutingSettled(requestId))
                 return;
-            }
 
-            _routingTeardown.Remove(requestId);
+            _turns.RoutingStopped(requestId);
             StopRoutingTurn(requestId, "the backend is done and the audio has played");
         }
 
@@ -1212,17 +1283,6 @@ namespace Tsc.AIBridge.Core
 
             if (enableVerboseLogging)
                 Debug.Log($"[RequestOrchestrator] Stopped routing turn {requestId} — {because}.");
-        }
-
-        /// <summary>
-        /// What still has to happen before a turn's message routing can come down. Kept outside
-        /// _liveSessions on purpose: a turn leaves the live set at conversationComplete, which is the
-        /// earliest of the two signals, not the latest.
-        /// </summary>
-        private sealed class TurnRoutingState
-        {
-            public bool FinishedByBackend;
-            public bool PlaybackFinished;
         }
 
         /// <summary>
@@ -1259,14 +1319,15 @@ namespace Tsc.AIBridge.Core
                 return;
             }
 
+            // Also for a turn that has completed: its sound often starts after that, and ends it.
+            _turns.SoundStarted(requestId);
+
             if (!_liveSessions.TryGetValue(requestId, out var session))
             {
                 if (enableVerboseLogging)
                     Debug.Log($"[RequestOrchestrator] Audio started for {requestId}, which is no longer a live turn.");
                 return;
             }
-
-            session.FirstSignalSeen = true;
 
             if (session.StreamsReceived == 0)
             {
@@ -1372,11 +1433,10 @@ namespace Tsc.AIBridge.Core
         /// </summary>
         internal TurnWatchdogVerdict EvaluateTurnWatchdogFor(string requestId, float elapsedSinceArmedSeconds)
         {
-            _liveSessions.TryGetValue(requestId ?? string.Empty, out var session);
-
+            // Not the live set: a turn the player turned away from has left that, and still holds its NPC.
             return EvaluateTurnWatchdog(
-                session != null,
-                session != null && session.FirstSignalSeen,
+                _turns.IsOpen(requestId),
+                _turns.IsBackendAlive(requestId),
                 _isPauseActive,
                 elapsedSinceArmedSeconds,
                 turnFirstSignalTimeoutSeconds);
@@ -1448,7 +1508,7 @@ namespace Tsc.AIBridge.Core
                     Reason = "TurnResponseTimeout",
                     AudioDuration = 0,
                     SttProvider = "none"
-                });
+                }, TurnEndReason.Failed);
             }
 
             // No answer is coming for a turn the backend never responded to, so stop routing it too.
@@ -1461,6 +1521,74 @@ namespace Tsc.AIBridge.Core
             {
                 _micSession = null;
                 _isProcessingRequest = false;
+            }
+
+            _turns.BreakOff(requestId, TurnEndReason.Failed);
+        }
+
+        /// <summary>
+        /// How long a turn may stay silent after the backend said it sent sound. Above the player's own safety
+        /// net (StreamingAudioPlayer.SafetyNetCompletionTimeout, 15 s), which closes sound that did start.
+        /// </summary>
+        internal const float PromisedSoundTimeoutSeconds = 20f;
+
+        /// <summary>
+        /// Decides about a turn whose backend is done, whose sound was promised and has not started. Pure, so
+        /// the edges are testable. Time in which the NPC is speaking does not count: its answer may be waiting
+        /// behind a scripted line. Neither does a pause.
+        /// </summary>
+        internal static TurnWatchdogVerdict EvaluatePromisedSound(bool isWaitingForSound, bool canPlay,
+            bool isPaused, bool isNpcTalking, float silentSeconds)
+        {
+            if (!isWaitingForSound)
+                return TurnWatchdogVerdict.StopWatching;
+
+            if (!canPlay)
+                return TurnWatchdogVerdict.FailTurn;
+
+            if (isPaused || isNpcTalking)
+                return TurnWatchdogVerdict.KeepWaitingPaused;
+
+            return silentSeconds >= PromisedSoundTimeoutSeconds
+                ? TurnWatchdogVerdict.FailTurn
+                : TurnWatchdogVerdict.KeepWaiting;
+        }
+
+        /// <summary>
+        /// An NPC is busy until its turn ends, so sound that was promised and never comes would keep it busy for
+        /// the rest of the scene. This should never fire; when it does, the warning is a bug report.
+        /// </summary>
+        private IEnumerator PromisedSoundWatchdog(string requestId, string npcId)
+        {
+            const float tickSeconds = 1f;
+            var silent = 0f;
+
+            while (true)
+            {
+                yield return new WaitForSecondsRealtime(tickSeconds);
+
+                var client = string.IsNullOrEmpty(npcId) ? null : _npcProvider?.GetNpcClient(npcId);
+                var canPlay = CanPlayTurnAudio(npcId);
+                switch (EvaluatePromisedSound(_turns.IsWaitingForSound(requestId), canPlay, _isPauseActive,
+                            client != null && client.IsTalking, silent))
+                {
+                    case TurnWatchdogVerdict.StopWatching:
+                        yield break;
+                    case TurnWatchdogVerdict.FailTurn:
+                        if (canPlay)
+                            Debug.LogWarning($"[RequestOrchestrator] The backend sent audio for turn {requestId} but " +
+                                             $"none was heard within {PromisedSoundTimeoutSeconds}s — ending the turn " +
+                                             "so the NPC does not stay busy.");
+                        // Not Failed: the player was understood and the NPC owes a reaction, so the rules go on.
+                        _turns.BreakOff(requestId, TurnEndReason.NoVoice);
+                        ReleaseTurnRoutingIfSettled(requestId);
+                        yield break;
+                    case TurnWatchdogVerdict.KeepWaiting:
+                        silent += tickSeconds;
+                        break;
+                    case TurnWatchdogVerdict.KeepWaitingPaused:
+                        break;
+                }
             }
         }
 
@@ -1481,23 +1609,31 @@ namespace Tsc.AIBridge.Core
                 Debug.LogWarning("[RequestOrchestrator] Transcript arrived without a RequestId — cannot " +
                                  "credit any turn with proof of backend life. Not stamping the watchdog.");
             }
-            else if (_liveSessions.TryGetValue(requestId, out var transcribedTurn))
+            else
             {
-                transcribedTurn.FirstSignalSeen = true;
+                _turns.BackendAnswered(requestId);
             }
-            else if (enableVerboseLogging)
-            {
-                Debug.Log($"[RequestOrchestrator] Transcript for {requestId}, which is no longer a live turn.");
-            }
+
+            if (!string.IsNullOrWhiteSpace(transcript))
+                _turns.ReachedNpc(requestId);
 
             OnTranscriptionReceived?.Invoke(transcript, requestId);
         }
 
         /// <summary>
+        /// The NPC's answer to this turn arrived. An empty one counts: the NPC had the turn and owes the rules an
+        /// end, whether or not a voice follows.
+        /// </summary>
+        public void MarkAnswerReceived(string requestId) => _turns.ReachedNpc(requestId);
+
+        /// <summary>
         /// Raise the OnSttFailed event
         /// Called by NpcClientBase when STT fails (timeout, error, etc.)
         /// </summary>
-        public void RaiseSttFailed(AIBridge.Messages.NoTranscriptMessage message)
+        public void RaiseSttFailed(AIBridge.Messages.NoTranscriptMessage message) =>
+            RaiseSttFailed(message, TurnEndReason.NoSpeech);
+
+        private void RaiseSttFailed(AIBridge.Messages.NoTranscriptMessage message, TurnEndReason endReason)
         {
             // Free the NPC BEFORE the event goes out, not after. The handler evaluates the rule graph
             // SYNCHRONOUSLY, and what a lesson hangs on a failed turn is nearly always a
@@ -1513,10 +1649,10 @@ namespace Tsc.AIBridge.Core
             // in 5.14.0 is driven by the turn's audio ENDING, and this turn has none, so the NPC waited
             // on the backend's conversationComplete, which lands long after the rule pass is over.
             //
-            // Same release as <see cref="NotifyTurnAudioFinished"/>, reached by the path where there
-            // was never any audio to finish: the turn stays live, because its completion and any late
-            // message still have to resolve to it.
-            NotifyTurnAudioFinished(message?.RequestId);
+            // The turn is over, but it stays live: its completion and any late message still have to
+            // resolve to it.
+            _turns.BreakOff(message?.RequestId, endReason);
+            ReleaseTurnRoutingIfSettled(message?.RequestId);
 
             OnSttFailed?.Invoke(message);
         }
@@ -1631,6 +1767,10 @@ namespace Tsc.AIBridge.Core
                 return;
             }
 
+            // This turn, for the whole method: at every wait below the player can turn to another NPC, and then
+            // the microphone belongs to that one.
+            var requestId = _micSession.RequestId;
+
             // CRITICAL: Handle reconnection scenario gracefully with robust state detection
             if (_webSocketClient == null || !_webSocketClient.IsConnected)
             {
@@ -1689,6 +1829,10 @@ namespace Tsc.AIBridge.Core
                         // CRITICAL: Ensure buffered audio is flushed before sending end messages
                         FlushReconnectionBuffer();
 
+                        // Cancelled during the wait: the backend no longer knows this turn.
+                        if (_turns.IsForgotten(requestId))
+                            return;
+
                         // Continue to send end messages below
                     }
                     else
@@ -1701,13 +1845,19 @@ namespace Tsc.AIBridge.Core
                             Debug.LogWarning($"[RequestOrchestrator] {_reconnectionAudioBuffer.Count} audio chunks were buffered but connection did not recover in time");
                         }
 
+                        if (_micSession?.RequestId != requestId)
+                        {
+                            FailTurn(requestId, "connection lost at push-to-talk release");
+                            return;
+                        }
+
                         // Notify RuleSystem so IsReactionBusy resets (prevents permanent NPC freeze)
                         _isRequestActive = false;
                         RaiseSttFailed(new AIBridge.Messages.NoTranscriptMessage
                         {
-                            RequestId = _micSession?.RequestId,
+                            RequestId = requestId,
                             Reason = "ConnectionLost"
-                        });
+                        }, TurnEndReason.Failed);
                         return;
                     }
                 }
@@ -1745,27 +1895,32 @@ namespace Tsc.AIBridge.Core
 
             try
             {
+                _turns.SpeechEnded(requestId);
+
                 // Send EndOfSpeech - indicates user stopped speaking
-                await _webSocketClient.SendEndOfSpeechAsync(_micSession.RequestId);
+                await _webSocketClient.SendEndOfSpeechAsync(requestId);
                 if (enableVerboseLogging)
-                    Debug.Log($"[RequestOrchestrator] EndOfSpeech sent for session: {_micSession.RequestId}");
+                    Debug.Log($"[RequestOrchestrator] EndOfSpeech sent for session: {requestId}");
+
+                // Cancelled in the meantime: the backend no longer knows this turn. One that was only displaced
+                // still needs its EndOfAudio, because the backend keeps working on it.
+                if (_turns.IsForgotten(requestId))
+                    return;
 
                 // Send EndOfAudio - indicates all audio data has been transmitted
-                await _webSocketClient.SendEndOfAudioAsync(_micSession.RequestId);
+                await _webSocketClient.SendEndOfAudioAsync(requestId);
                 if (enableVerboseLogging)
-                    Debug.Log($"[RequestOrchestrator] EndOfAudio sent for session: {_micSession.RequestId}");
-
-                // NOW the turn can produce a signal, so now its budget starts. Read the id out of the
-                // session before starting the coroutine: an await may have let the turn be displaced,
-                // and watching an id nobody holds any more just stops on the first tick.
-                var speechEndedForRequestId = _micSession?.RequestId;
-                if (!string.IsNullOrEmpty(speechEndedForRequestId))
-                    StartCoroutine(TurnFirstSignalWatchdog(speechEndedForRequestId));
+                    Debug.Log($"[RequestOrchestrator] EndOfAudio sent for session: {requestId}");
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[RequestOrchestrator] Failed to send end messages: {ex.Message}");
             }
+
+            // NOW the turn can produce a signal, so now its budget starts. Also when sending failed: then no
+            // signal ever comes, and only this watch still ends the turn.
+            if (this != null)
+                StartCoroutine(TurnFirstSignalWatchdog(requestId));
         }
 
         #endregion
@@ -2254,6 +2409,32 @@ namespace Tsc.AIBridge.Core
             }
         }
 
+        /// <summary>
+        /// Ends a turn whose message never left, instead of letting the first-signal watchdog find out minutes later.
+        /// Waits for the sending itself: it can include making the connection. Not from within the queue, because
+        /// the lines of other NPCs would wait along.
+        /// </summary>
+        private async Task FailTurnWhenNotSentAsync(string requestId, Task sending)
+        {
+            try
+            {
+                await sending;
+            }
+            catch (Exception ex)
+            {
+                UserErrorLogger.LogRecoverableError(
+                    "Connection lost. Please try again.",
+                    $"[RequestOrchestrator] Turn {requestId} could not be sent: {ex.Message}");
+            }
+
+            if (this == null) // destroyed while it was being sent
+                return;
+
+            // Without a connection the send only logs that and returns.
+            if (sending.IsFaulted || _webSocketClient == null || !_webSocketClient.IsConnected)
+                FailTurn(requestId, "it could not be sent");
+        }
+
         private IEnumerator ProcessTextRequest(TextRequest request)
         {
             _isProcessingRequest = true;
@@ -2267,6 +2448,14 @@ namespace Tsc.AIBridge.Core
                 if (request.NpcClient == null)
                 {
                     Debug.LogError($"[RequestOrchestrator] Cannot process the text request for '{request.NpcConfig?.Id}' — it carries no NPC client. This should have been caught in StartTextRequest.");
+                    _turns.BreakOff(request.RequestId, TurnEndReason.Failed);
+                    _isProcessingRequest = false;
+                    yield break;
+                }
+
+                // Ended while it waited to be sent: the player pressed to talk, or the connection dropped.
+                if (!_turns.IsOpen(request.RequestId))
+                {
                     _isProcessingRequest = false;
                     yield break;
                 }
@@ -2362,11 +2551,10 @@ namespace Tsc.AIBridge.Core
                 };
 
                 // Send text input via WebSocket
-                yield return _webSocketClient.SendTextInputAsync(textInputMessage);
+                _ = FailTurnWhenNotSentAsync(request.RequestId, _webSocketClient.SendTextInputAsync(textInputMessage));
+                yield return null;
 
-                // The request is now in flight: watch for the backend's first sign of life. This
-                // also covers a silently failed send — the turn then fails after the timeout
-                // instead of staying half-armed forever.
+                // The request is now in flight: watch for the backend's first sign of life.
                 StartCoroutine(TurnFirstSignalWatchdog(request.RequestId));
 
                 // This turn's own id, not the microphone session's: the text path deliberately

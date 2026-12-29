@@ -175,6 +175,12 @@ namespace Tsc.AIBridge.Audio.Playback
         // the NPC is still speaking.
         private bool _playbackIsContinuation;
 
+        /// <summary>
+        /// True from the reported start of a stream to its reported end. A subclass that plays a clip of its own
+        /// raises the same events without a stream, so this tells the two apart.
+        /// </summary>
+        public bool IsPlayingStream => _playbackStartedReported;
+
         /// <summary>True once the orchestrator has signalled end-of-audio for the current turn.</summary>
         public bool IsServerStreamEnd => _serverStreamEnd;
 
