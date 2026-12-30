@@ -35,6 +35,7 @@ namespace Tsc.AIBridge.Core
             public TurnEndReason? BrokenOffFor;
             public bool Ended;
             public bool RoutingStopped;
+            public bool AnsweredByNextTurn;
 
             public bool IsAudible => SoundStarted && !SoundOver;
         }
@@ -154,6 +155,39 @@ namespace Tsc.AIBridge.Core
         public bool IsBeingSpokenInto(string requestId) =>
             TryGetOpen(requestId, out var turn) && turn.SpokenByPlayer && !turn.SpeechEnded;
 
+        /// <summary>
+        /// The turn in which the player finished a sentence to <paramref name="npcId"/> and has heard no answer yet, or
+        /// null.
+        /// </summary>
+        public string UnansweredSentenceTo(string npcId)
+        {
+            foreach (var requestId in OpenTurnsOf(npcId))
+            {
+                var turn = _turns[requestId];
+                if (turn.SpokenByPlayer && turn.SpeechEnded && !turn.SoundStarted)
+                    return requestId;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// The next turn answers this one too, so its own answer is refused: no sound of it will be heard. The turn
+        /// still has to be displaced.
+        /// </summary>
+        public void WillBeAnsweredByNextTurn(string requestId)
+        {
+            if (!TryGetOpen(requestId, out var turn))
+                return;
+
+            turn.AnsweredByNextTurn = true;
+            turn.SoundOver = true;
+        }
+
+        /// <summary>Also after the turn has ended, for as long as its messages arrive.</summary>
+        public bool IsAnsweredByNextTurn(string requestId) =>
+            TryGet(requestId, out var turn) && turn.AnsweredByNextTurn;
+
         /// <summary>Whether an answer can still come when nobody touches this turn any more.</summary>
         public bool CanFinishByItself(string requestId) =>
             TryGetOpen(requestId, out var turn) &&
@@ -165,6 +199,8 @@ namespace Tsc.AIBridge.Core
             if (TryGetOpen(requestId, out var turn))
                 turn.ReachedNpc = true;
         }
+
+        public bool HasReachedNpc(string requestId) => TryGetOpen(requestId, out var turn) && turn.ReachedNpc;
 
         /// <summary>
         /// The backend gave a sign of life for this turn: a transcript, even an empty one, or sound. From then on

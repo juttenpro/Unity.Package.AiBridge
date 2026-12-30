@@ -89,7 +89,7 @@ namespace Tsc.AIBridge.Services
         /// <param name="frequencyPenalty">From the AI API Template; null = provider default</param>
         /// <param name="presencePenalty">From the AI API Template; null = provider default</param>
         /// <returns>Task that completes with AnalysisResponse when analysis is done</returns>
-        /// <exception cref="InvalidOperationException">Thrown when WebSocket is not connected</exception>
+        /// <exception cref="InvalidOperationException">Thrown when there is no connection and none could be made</exception>
         /// <exception cref="ArgumentException">Thrown when messages array is null or empty</exception>
         /// <exception cref="TimeoutException">Thrown when request times out after 30 seconds</exception>
         public async Task<AnalysisResponse> RequestAnalysisAsync(
@@ -109,12 +109,6 @@ namespace Tsc.AIBridge.Services
             float? frequencyPenalty = null,
             float? presencePenalty = null)
         {
-            // Check WebSocket connection
-            if (!WebSocketAdapter.IsConnected)
-            {
-                throw new InvalidOperationException("WebSocket not connected - ensure connection is established first");
-            }
-
             // Validate messages array has at least one message
             if (messages == null || messages.Count == 0)
             {
@@ -378,9 +372,10 @@ namespace Tsc.AIBridge.Services
     /// </summary>
     public interface IWebSocketClientAdapter
     {
-        bool IsConnected { get; }
         void RegisterNpc(string requestId, INpcMessageHandler handler);
         void UnregisterNpc(string requestId);
+
+        /// <summary>Sends the request, over a new connection when the old one was lost. Throws when it was not sent.</summary>
         Task SendAnalysisRequestAsync(AnalysisRequestMessage message);
     }
 
@@ -390,8 +385,6 @@ namespace Tsc.AIBridge.Services
     /// </summary>
     public class WebSocketClientProductionAdapter : IWebSocketClientAdapter
     {
-        public bool IsConnected => WebSocketClient.Instance != null && WebSocketClient.Instance.IsConnected;
-
         public void RegisterNpc(string requestId, INpcMessageHandler handler)
         {
             WebSocketClient.Instance?.RegisterNpc(requestId, handler);
@@ -404,7 +397,11 @@ namespace Tsc.AIBridge.Services
 
         public Task SendAnalysisRequestAsync(AnalysisRequestMessage message)
         {
-            return WebSocketClient.Instance?.SendAnalysisRequestAsync(message) ?? Task.CompletedTask;
+            var client = WebSocketClient.Instance;
+            if (client == null)
+                throw new InvalidOperationException("There is no WebSocketClient in the scene");
+
+            return client.SendAnalysisRequestAsync(message);
         }
     }
 }

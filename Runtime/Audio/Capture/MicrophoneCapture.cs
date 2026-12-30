@@ -169,7 +169,7 @@ namespace Tsc.AIBridge.Audio.Capture
         #region Private Fields
 
         private AudioClip recordingClip;
-        private int lastReadPosition = 0;
+        private readonly MicrophoneRingCursor ringCursor = new MicrophoneRingCursor();
         private Coroutine captureCoroutine;
         private Coroutine retryCoroutine;
         // A start waits for the first samples before IsCapturing turns true. Until then a second
@@ -180,9 +180,7 @@ namespace Tsc.AIBridge.Audio.Capture
         private bool hasReportedStartFailure;
         private AudioSource audioSource;
 
-        // Optimization: Buffer pooling to prevent GC allocations
-        private float[] _reusableBuffer;
-        private const int MAX_BUFFER_SIZE = 16000; // 1 second at 16kHz mono
+        private const int MAX_BUFFER_SIZE = 16000; // Largest block handed on at once: 1 second at 16kHz mono
 
         // Optimization: Cached microphone position
         private int _cachedPosition;
@@ -255,9 +253,6 @@ namespace Tsc.AIBridge.Audio.Capture
                 Destroy(recordingClip);
                 recordingClip = null;
             }
-
-            // Clean up pooled buffer
-            _reusableBuffer = null;
         }
 
         private void OnApplicationPause(bool pauseStatus)
@@ -454,7 +449,7 @@ namespace Tsc.AIBridge.Audio.Capture
                 recordingClip = null;
             }
 
-            lastReadPosition = 0;
+            ringCursor.Reset();
             CurrentVolume = 0f;
 
             OnCaptureStopped?.Invoke();
@@ -624,7 +619,7 @@ namespace Tsc.AIBridge.Audio.Capture
             audioSource.ignoreListenerPause = true;
             audioSource.Play();
 
-            lastReadPosition = 0;
+            ringCursor.Reset();
             EndStartAttempt();
             IsCapturing = true;
 
@@ -678,90 +673,39 @@ namespace Tsc.AIBridge.Audio.Capture
                 _lastPositionCheckTime = Time.time;
             }
 
-            if (_cachedPosition <= 0)
-                return;
-
-            // Handle wraparound (circular buffer)
-            if (lastReadPosition > _cachedPosition)
-                lastReadPosition = 0;
-
-            // Check if there's new data to read
-            int samplesToRead = _cachedPosition - lastReadPosition;
-            if (samplesToRead > 0)
-            {
-                // Optimization: Reuse buffer to prevent GC allocations
-                int requiredSize = samplesToRead * Channels;
-
-                // Only allocate if buffer doesn't exist or is too small
-                if (_reusableBuffer == null || _reusableBuffer.Length < requiredSize)
-                {
-                    // Allocate with some headroom to reduce future allocations
-                    int newSize = Mathf.Min(requiredSize * 2, MAX_BUFFER_SIZE);
-                    _reusableBuffer = new float[newSize];
-                }
-
-                // Clamp requiredSize to actual buffer size to prevent Array.Copy overflow
-                // This handles edge cases where timing glitches cause abnormally large sample counts
-                int actualSize = Mathf.Min(requiredSize, _reusableBuffer.Length);
-
-                // Read data into reusable buffer
-                recordingClip.GetData(_reusableBuffer, lastReadPosition);
-
-                // Calculate current volume only if needed (optimization)
-                if (CalculateVolume)
-                {
-                    CurrentVolume = CalculateRMS(_reusableBuffer, actualSize);
-                }
-
-                // Create array segment to pass only the actual data
-                // Note: We must create a new array here because listeners expect ownership
-                // But this is now the ONLY allocation, and it's necessary
-                float[] audioData = new float[actualSize];
-                System.Array.Copy(_reusableBuffer, 0, audioData, 0, actualSize);
-
-                OnAudioDataAvailable?.Invoke(audioData);
-                RecordingDataReceived?.Invoke(audioData); // Fire static event for RecorderBase compatibility
-
-                lastReadPosition = _cachedPosition;
-            }
+            ReadUpTo(_cachedPosition);
         }
 
         private void ReadRemainingData()
         {
-            if (recordingClip == null)
-                return;
-
-            int currentPosition = Microphone.GetPosition(SelectedDevice);
-            if (currentPosition > lastReadPosition)
-            {
-                int samplesToRead = currentPosition - lastReadPosition;
-                int requiredSize = samplesToRead * Channels;
-
-                // Clamp to maximum buffer size to prevent overflow from timing glitches
-                int actualSize = Mathf.Min(requiredSize, MAX_BUFFER_SIZE);
-
-                // Reuse buffer if possible for final read
-                if (_reusableBuffer != null && _reusableBuffer.Length >= actualSize)
-                {
-                    recordingClip.GetData(_reusableBuffer, lastReadPosition);
-
-                    // Must create new array for final data as ownership transfers
-                    float[] finalData = new float[actualSize];
-                    System.Array.Copy(_reusableBuffer, 0, finalData, 0, actualSize);
-                    OnAudioDataAvailable?.Invoke(finalData);
-                    RecordingDataReceived?.Invoke(finalData); // Fire static event
-                }
-                else
-                {
-                    // Fallback if buffer not available
-                    float[] finalData = new float[actualSize];
-                    recordingClip.GetData(finalData, lastReadPosition);
-                    OnAudioDataAvailable?.Invoke(finalData);
-                    RecordingDataReceived?.Invoke(finalData); // Fire static event
-                }
-            }
+            if (recordingClip != null)
+                ReadUpTo(Microphone.GetPosition(SelectedDevice));
         }
 
+        /// <summary>
+        /// Hands on everything recorded since the last read, in order. After a hitch that can be more than one block.
+        /// </summary>
+        private void ReadUpTo(int position)
+        {
+            if (position <= 0)
+                return;
+
+            var clip = recordingClip;
+            // A listener may stop the capture halfway.
+            while (ReferenceEquals(recordingClip, clip) &&
+                   ringCursor.TryTake(position, clip.samples, MAX_BUFFER_SIZE / Channels, out var start, out var count))
+            {
+                // A new array per block: the listeners keep it. GetData reads on from the start of the clip by itself.
+                var audioData = new float[count * Channels];
+                clip.GetData(audioData, start);
+
+                if (CalculateVolume)
+                    CurrentVolume = CalculateRMS(audioData, audioData.Length);
+
+                OnAudioDataAvailable?.Invoke(audioData);
+                RecordingDataReceived?.Invoke(audioData); // Fire static event for RecorderBase compatibility
+            }
+        }
 
         private float CalculateRMS(float[] samples, int length)
         {

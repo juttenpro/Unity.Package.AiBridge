@@ -768,6 +768,9 @@ namespace Tsc.AIBridge.Audio.Interruption
             //   failed lookup).
             var interruptedRequestId = ResolveInterruptedTurnId(interrupted);
 
+            if (interrupted != null)
+                interrupted.RecordWhatWasHeard();
+
             // Fire public event for AIBridgeRulesHandler to send PlayerInterruptedNPC to RuleSystem
             OnInterruption?.Invoke();
 

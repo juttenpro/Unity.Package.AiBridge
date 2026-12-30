@@ -9,6 +9,7 @@ using NUnit.Framework;
 using Tsc.AIBridge.Audio.Capture;
 using Tsc.AIBridge.Audio.Processing;
 using Tsc.AIBridge.Core;
+using Tsc.AIBridge.Handlers;
 using Tsc.AIBridge.Input;
 using Tsc.AIBridge.Messages;
 using Tsc.AIBridge.Utilities;
@@ -144,6 +145,29 @@ namespace Tsc.AIBridge.Tests.Runtime
             method.Invoke(_speechInput, new object[] { new float[MicrophoneCapture.Frequency / 2], voice });
         }
 
+        /// <summary>A message from the server, on the way every message comes in.</summary>
+        protected void ServerSends(string json) => CallSocket("HandleTextMessage", json);
+
+        protected void ServerSendsSound(string requestId, byte content)
+        {
+            var id = System.Text.Encoding.UTF8.GetBytes(requestId);
+            CallSocket("HandleBinaryMessage",
+                new byte[] { 0xAD, (byte)id.Length }.Concat(id).Append(content).ToArray()); // as BinaryAudioWrapper reads it
+        }
+
+        private void CallSocket(string name, object message)
+        {
+            var method = typeof(WebSocketClient).GetMethod(name, PrivateInstance);
+            Assert.IsNotNull(method, $"{name} not found on WebSocketClient");
+            method.Invoke(_socket, new[] { message });
+        }
+
+        protected static IEnumerator AFewFrames()
+        {
+            for (var frame = 0; frame < 5; frame++)
+                yield return null;
+        }
+
         protected void AssertEnds(string because, params (string id, TurnEndReason reason)[] expected) =>
             CollectionAssert.AreEqual(expected, _ended.Select(t => (t.RequestId, t.Reason)).ToArray(), because);
 
@@ -166,6 +190,7 @@ namespace Tsc.AIBridge.Tests.Runtime
         protected sealed class RecordingSocket : WebSocketClient
         {
             public List<string> Started { get; } = new List<string>();
+            public SessionStartMessage LastStart { get; private set; }
             public List<string> Finished { get; } = new List<string>();
             public List<string> Cancelled { get; } = new List<string>();
             public List<byte> Audio { get; } = new List<byte>();
@@ -186,8 +211,15 @@ namespace Tsc.AIBridge.Tests.Runtime
             public override Task SendSessionStartAsync(SessionStartMessage message, CancellationToken cancellationToken = default)
             {
                 Started.Add(message.RequestId);
+                LastStart = message;
                 Sent.Add("start " + message.RequestId);
                 return Starting;
+            }
+
+            public override Task SendTextInputAsync(TextInputMessage message)
+            {
+                Started.Add(message.RequestId);
+                return Task.CompletedTask;
             }
 
             public override Task SendEndOfSpeechAsync(string requestId, CancellationToken cancellationToken = default)
@@ -233,7 +265,19 @@ namespace Tsc.AIBridge.Tests.Runtime
         {
             public override string NpcName => "Marc";
             protected override void ValidateConfiguration() { }
-            public override void OnBinaryMessage(byte[] data) { }
+            public List<byte> Heard { get; } = new List<byte>();
+            public override void OnBinaryMessage(byte[] data) => Heard.AddRange(data);
+            /// <summary>The first sound of an answer is in, and waits for a clip the NPC is saying.</summary>
+            public void SoundArrivesBehindAClip(string requestId)
+            {
+                _audioMessageHandler = new AudioMessageHandler(NpcName, new AudioStreamProcessor(null));
+                _audioMessageHandler.OnStreamingAudioStarting += () => false;
+                _audioMessageHandler.OnNewRequest(requestId);
+                _audioMessageHandler.ProcessBinaryMessage(System.Text.Encoding.ASCII.GetBytes("OggS"));
+            }
+
+            public bool HasSoundWaiting => _audioMessageHandler.IsBufferingForQueue;
+
             public void ServerIsReady() => MetadataHandler.ProcessMessage("{\"type\":\"SessionStarted\"}");
         }
 

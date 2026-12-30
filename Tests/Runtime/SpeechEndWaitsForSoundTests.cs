@@ -21,7 +21,8 @@ namespace Tsc.AIBridge.Tests.Runtime
     /// before the confirmation told the server about a sentence without sound. It closed the turn as an empty press
     /// and threw the sound away, so the NPC did not react to what the player had said.
     ///
-    /// The exception: something new said to the same NPC replaces a sentence the server has not heard yet.
+    /// Also when something new is said to the same NPC before that: both sentences are sent, each in its own turn, and
+    /// the second turn continues the first (see OneAnswerForTwoSentencesTests).
     ///
     /// NOT COVERED: real sound, a real connection, and what the server does with the messages.
     /// </summary>
@@ -136,9 +137,8 @@ namespace Tsc.AIBridge.Tests.Runtime
         }
 
         /// <summary>
-        /// WHY: the second sentence takes over from one the server has not heard yet. The confirmation of the first turn
-        /// sent the beginning of the second sentence to it. Sending the first sentence after all would get it an answer
-        /// too, and this NPC has one voice: the two answers would run through each other. So it only gets its end.
+        /// WHY: the confirmation of the first turn sent the beginning of the second sentence to it. Each turn gets its own
+        /// sound; the second one continues the first, so there is one answer.
         /// </summary>
         [UnityTest]
         public IEnumerator TalkingAgainBeforeTheServerIsReady_KeepsTheTwoSentencesApart()
@@ -152,14 +152,15 @@ namespace Tsc.AIBridge.Tests.Runtime
 
             _npc.ServerIsReady();
             yield return AFewFrames();
-            AssertServerHeard("The NPC gives two answers through each other, or one to half a sentence.",
-                "start a", "speech a", "audio a", "start b");
+            AssertServerHeard("The first sentence was lost, or got the sound of the second.",
+                "start a", "sound 7", "speech a", "audio a", "start b");
 
             _npc.ServerIsReady();
             yield return AFewFrames();
             Release(TalkButton.Screen);
             AssertServerHeard("The second sentence did not arrive in one piece.",
-                "start a", "speech a", "audio a", "start b", "sound 8", "speech b", "audio b");
+                "start a", "sound 7", "speech a", "audio a", "start b", "sound 8", "speech b", "audio b");
+            Assert.AreEqual("a", _socket.LastStart.ContinuesRequestId, "The NPC gives two answers through each other.");
         }
 
         [UnityTest]
@@ -178,8 +179,9 @@ namespace Tsc.AIBridge.Tests.Runtime
             _npc.ServerIsReady();
             yield return AFewFrames();
 
-            AssertServerHeard("The NPC gives two answers through each other, or the second sentence went to the first turn.",
-                "start a", "speech a", "audio a", "start b", "sound 8", "speech b", "audio b");
+            AssertServerHeard("The first sentence was lost, or the second went to the first turn.",
+                "start a", "sound 7", "speech a", "audio a", "start b", "sound 8", "speech b", "audio b");
+            Assert.AreEqual("a", _socket.LastStart.ContinuesRequestId, "The NPC gives two answers through each other.");
         }
 
         /// <summary>WHY: the rules can ask for a turn again without a new press. The sound then belongs to the newest one only.</summary>
@@ -198,7 +200,7 @@ namespace Tsc.AIBridge.Tests.Runtime
             yield return AFewFrames();
 
             AssertServerHeard("The server heard the sentence twice, or in the wrong turn.", sentenceWasFinished
-                ? new[] { "start a", "speech a", "audio a", "start b" }
+                ? new[] { "start a", "sound 7", "speech a", "audio a", "start b" }
                 : new[] { "start a", "start b", "sound 7" });
         }
 
@@ -229,7 +231,7 @@ namespace Tsc.AIBridge.Tests.Runtime
         /// were the first sentence, which was gone.
         /// </summary>
         [UnityTest]
-        public IEnumerator ATapBeforeTheServerIsReady_OnlyReplacesTheSentenceAsATurn([Values] bool tapBecomesATurn)
+        public IEnumerator ATapBeforeTheServerIsReady_LeavesTheSentenceWhole([Values] bool tapBecomesATurn)
         {
             yield return SpeakTo("a", TalkButton.Screen, serverIsReady: false);
             Say(7);
@@ -250,8 +252,8 @@ namespace Tsc.AIBridge.Tests.Runtime
 
             _npc.ServerIsReady();
             yield return AFewFrames();
-            AssertServerHeard("The NPC gives two answers through each other, or the tap went to the first turn.",
-                "start a", "speech a", "audio a", "start b", "sound 9");
+            AssertServerHeard("The sentence was lost, or the tap went to its turn.",
+                "start a", "sound 7", "speech a", "audio a", "start b", "sound 9");
         }
 
         /// <summary>WHY: an open microphone starts a recording at every noise, so there the test above is a normal day.</summary>
@@ -572,12 +574,6 @@ namespace Tsc.AIBridge.Tests.Runtime
         }
 
         // --- helpers --------------------------------------------------------------------------------
-
-        private static IEnumerator AFewFrames()
-        {
-            for (var frame = 0; frame < 5; frame++)
-                yield return null;
-        }
 
         private void AssertServerHeard(string because, params string[] expected) =>
             CollectionAssert.AreEqual(expected, _socket.Sent.ToArray(), because + " It heard: " + string.Join(", ", _socket.Sent));

@@ -49,7 +49,7 @@ namespace Tsc.AIBridge.Tests.Runtime
         }
 
         [UnityTest]
-        public IEnumerator RequestAnalysisAsync_ThrowsException_WhenWebSocketNotConnected()
+        public IEnumerator RequestAnalysisAsync_ThrowsException_WhenItCannotBeSent()
         {
             // Arrange
             _mockWebSocket.SetConnected(false);
@@ -447,7 +447,6 @@ namespace Tsc.AIBridge.Tests.Runtime
             private bool _isConnected;
             private readonly Dictionary<string, INpcMessageHandler> _handlers = new Dictionary<string, INpcMessageHandler>();
 
-            public bool IsConnected => _isConnected;
             public int RegisteredHandlersCount => _handlers.Count;
             public string LastRegisteredRequestId { get; private set; }
 
@@ -469,8 +468,9 @@ namespace Tsc.AIBridge.Tests.Runtime
 
             public Task SendAnalysisRequestAsync(AnalysisRequestMessage message)
             {
-                // Mock implementation - just return completed task
-                return Task.CompletedTask;
+                return _isConnected
+                    ? Task.CompletedTask
+                    : Task.FromException(new System.InvalidOperationException("not connected"));
             }
         }
     }

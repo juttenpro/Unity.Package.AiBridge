@@ -188,6 +188,59 @@ namespace Tsc.AIBridge.Tests.Editor
             Assert.AreEqual(1, _started, "The stopped reply reported a second start after the resume.");
         }
 
+        /// <summary>
+        /// An answer was under way when the coach opened. Its stream threw the pause away, so the NPC talked through
+        /// the open coach as soon as the headset lost and regained focus.
+        /// </summary>
+        [Test]
+        public void AnAnswerThatStartsDuringThePause_WaitsForTheResume()
+        {
+            var player = HostedPlayer();
+            var started = 0;
+            player.OnPlaybackStarted.AddListener(() => started++);
+            player.PausePlayback();
+
+            player.StartStream(SampleRate);
+
+            Assert.IsTrue(player.IsPausedForReason(PauseReason.External), "A new answer ended the pause: the NPC talks through the open coach.");
+            Assert.AreEqual(AudioPipelineState.Paused, player.PipelineState);
+
+            player.PausePlayback(PauseReason.OsFocusLoss);
+            player.ResumePlayback(PauseReason.OsFocusLoss);
+            Assert.AreEqual(AudioPipelineState.Paused, player.PipelineState, "Regaining focus ended the pause of the coach.");
+
+            player.PauseIsOn = false;
+            player.ResumePlayback();
+            player.AddAudioData(Filled(SamplesAbovePrimingThreshold, DuringPauseValue));
+
+            Assert.AreEqual(AudioPipelineState.Streaming, player.PipelineState);
+            Assert.AreEqual(1, started, "The answer that waited for the coach was never played.");
+        }
+
+        /// <summary>A headset that was off can leave a pause behind that nobody ends. That must not mute the next answer.</summary>
+        [Test]
+        public void APauseNobodyEnds_DoesNotMuteTheNextAnswer()
+        {
+            var player = HostedPlayer();
+            player.PausePlayback();
+            player.PausePlayback(PauseReason.OsApplicationPause);
+            player.PauseIsOn = false;
+
+            player.StartStream(SampleRate);
+
+            Assert.AreEqual(AudioPipelineState.Streaming, player.PipelineState, "A pause that was over kept the NPC silent.");
+        }
+
+        private HostedPauseAudioPlayer HostedPlayer() => _gameObject.AddComponent<HostedPauseAudioPlayer>();
+
+        /// <summary>As in the Training Platform: the host knows whether its own pause is still on.</summary>
+        private class HostedPauseAudioPlayer : StreamingAudioPlayer
+        {
+            public bool PauseIsOn { get; set; } = true;
+
+            protected override bool IsPauseStillOn(PauseReason reason) => reason == PauseReason.External && PauseIsOn;
+        }
+
         [Test]
         public void StopDuringPause_ClosesTheTurnAtOnce()
         {

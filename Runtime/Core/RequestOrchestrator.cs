@@ -161,6 +161,7 @@ namespace Tsc.AIBridge.Core
             new Dictionary<string, ConversationSession>();
 
         private readonly ConversationTurns _turns;
+        private readonly ContinuedTurns _continuedTurns;
         private INpcConfiguration _activeNpcConfig;
         private NpcClientBase _activeNpcClient; // Cache to avoid FindObjectsByType
         private bool _isProcessingRequest; // Queue management - prevents concurrent request STARTS
@@ -212,6 +213,7 @@ namespace Tsc.AIBridge.Core
         public RequestOrchestrator()
         {
             _turns = new ConversationTurns(() => Time.realtimeSinceStartup);
+            _continuedTurns = new ContinuedTurns(_turns);
             _turns.Ended += OnTurnEnded;
         }
 
@@ -696,6 +698,13 @@ namespace Tsc.AIBridge.Core
             // This issue is especially likely after WebSocket reconnects when queue processing may be delayed.
             requestId ??= Guid.NewGuid().ToString();
             var npcName = npcClient.NpcName;
+            var continuation = _continuedTurns.Continue(requestId, npcConfig.Id);
+            if (continuation != null)
+            {
+                _webSocketClient?.KeepOnlySentenceOf(continuation.RequestId);
+                npcClient.DropUnheardAnswer();
+            }
+
             SetMicSession(new ConversationSession(npcName, requestId, npcConfig.Id,
                 conversationRequest.OnPlayerTurnsAway));
             _micSentence = new HeldSentence();
@@ -731,6 +740,7 @@ namespace Tsc.AIBridge.Core
                 Request = conversationRequest,
                 NpcClient = npcClient,
                 Messages = messages,
+                Continuation = continuation,
             };
 
             _audioRequestQueue.Enqueue(request);
@@ -1057,6 +1067,7 @@ namespace Tsc.AIBridge.Core
         {
             ReleaseLiveSession(requestId);
             _turns.BreakOff(requestId, _turns.IsAudible(requestId) ? TurnEndReason.Interrupted : TurnEndReason.Displaced);
+            ReleaseTurnRoutingIfSettled(requestId); // the backend may have been done before its answer was refused
         }
 
         /// <summary>
@@ -1111,6 +1122,12 @@ namespace Tsc.AIBridge.Core
         /// the first audio chunk. Using that made a talking NPC look free, so a queued line cut it off.
         /// </summary>
         public bool HasLiveTurnForNpc(string npcId) => _turns.OpenTurnsOf(npcId).Count > 0;
+
+        /// <summary>
+        /// The turn in which the player finished a sentence to <paramref name="npcId"/> and has heard no answer yet, or
+        /// null. A player turn started now continues it: the NPC answers both.
+        /// </summary>
+        public string UnansweredSentenceTo(string npcId) => _continuedTurns.UnansweredSentenceTo(npcId);
 
         /// <summary>
         /// Ends every turn <paramref name="npcId"/> has at this moment, waiting ones included, so a new line can
@@ -1638,6 +1655,7 @@ namespace Tsc.AIBridge.Core
             if (!string.IsNullOrWhiteSpace(transcript))
                 _turns.ReachedNpc(requestId);
 
+            _continuedTurns.TextSettled(requestId);
             OnTranscriptionReceived?.Invoke(transcript, requestId);
         }
 
@@ -1651,8 +1669,27 @@ namespace Tsc.AIBridge.Core
         /// Raise the OnSttFailed event
         /// Called by NpcClientBase when STT fails (timeout, error, etc.)
         /// </summary>
-        public void RaiseSttFailed(AIBridge.Messages.NoTranscriptMessage message) =>
+        public void RaiseSttFailed(AIBridge.Messages.NoTranscriptMessage message)
+        {
+            if (message?.AnswerFollows == true)
+                _continuedTurns.TextSettled(message.RequestId);
+            else
+                _continuedTurns.NothingToAnswer(message?.RequestId);
+
+            // The player already said more. Whether that was heard is for the next turn.
+            if (_turns.IsAnsweredByNextTurn(message?.RequestId))
+                return;
+
+            // Nothing new was said, and the NPC answers the sentence before it.
+            if (message?.AnswerFollows == true)
+            {
+                _turns.BackendAnswered(message.RequestId);
+                _turns.ReachedNpc(message.RequestId);
+                return;
+            }
+
             RaiseSttFailed(message, TurnEndReason.NoSpeech);
+        }
 
         private void RaiseSttFailed(AIBridge.Messages.NoTranscriptMessage message, TurnEndReason endReason)
         {
@@ -2215,7 +2252,8 @@ namespace Tsc.AIBridge.Core
 
                 // CRITICAL FIX: Session is already created in StartAudioRequest()
                 // Verify it exists and matches the request ID
-                if (!_liveSessions.ContainsKey(request.RequestId))
+                // One the next turn continues is displaced too, but that sentence still counts.
+                if (!_liveSessions.ContainsKey(request.RequestId) && !_turns.IsAnsweredByNextTurn(request.RequestId))
                 {
                     // This turn stopped being live between being queued and being sent: it was cancelled
                     // by an NPC switch, displaced by another press, or already failed. It is obsolete, not
@@ -2245,6 +2283,8 @@ namespace Tsc.AIBridge.Core
                 if (request.NpcClient is INpcMessageHandler handler)
                 {
                     _webSocketClient.RegisterNpc(request.RequestId, handler);
+                    if (_turns.IsAnsweredByNextTurn(request.RequestId))
+                        _webSocketClient.KeepOnlySentenceOf(request.RequestId);
                     if (enableVerboseLogging)
                         Debug.Log($"[RequestOrchestrator] Registered NPC handler for RequestId: {request.RequestId}");
                 }
@@ -2267,6 +2307,8 @@ namespace Tsc.AIBridge.Core
                 {
                     RequestId = request.RequestId,
                     Messages = messages,
+                    ContinuesRequestId = request.Continuation?.RequestId,
+                    SentencesNotInMessages = request.Continuation?.SentencesNotInMessages,
                     // Fills persona_id on the backend's telemetry; it was empty on every turn,
                     // so a coach turn could not be told from an NPC turn.
                     PersonaId = npcName,
@@ -2478,9 +2520,8 @@ namespace Tsc.AIBridge.Core
                 return;
             }
 
-            // A newer sentence to the same NPC took over: with the sound this one would get an answer too, and those
-            // two run through each other in one voice. Without it the backend closes the turn as an empty press.
-            if (_turns.IsOpen(requestId))
+            // Also when the next turn already took over: that one answers both sentences.
+            if (_turns.IsOpen(requestId) || _turns.IsAnsweredByNextTurn(requestId))
                 foreach (var chunk in sound)
                     _ = _webSocketClient.SendBinaryAsync(chunk);
             SendSpeechEnd(requestId);
@@ -2822,6 +2863,7 @@ namespace Tsc.AIBridge.Core
             public INpcConfiguration NpcConfig;
             public string RequestId;
             public HeldSentence Sentence;
+            public Continuation Continuation; // null when this turn stands on its own
             public ConversationRequest Request;
             public NpcClientBase NpcClient;
             public List<ChatMessage> Messages;

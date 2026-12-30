@@ -79,6 +79,26 @@ namespace Tsc.AIBridge.Tests.Runtime
             Assert.IsFalse(Microphone.IsRecording(_capture.SelectedDevice), "The device still records after the stop.");
         }
 
+        /// <summary>The app stands still for two seconds, as a headset does while it loads. The player talks on.</summary>
+        [UnityTest]
+        public IEnumerator WhatWasRecordedDuringAHitch_IsHandedOnWhole()
+        {
+            const int hitchMs = 2000;
+            var samples = 0;
+            _capture.OnAudioDataAvailable += data => samples += data.Length / _capture.Channels;
+            _capture.enabled = true;
+            yield return WaitUntilCapturingOrTimeout();
+            Assert.IsTrue(_capture.IsCapturing, "The microphone did not start at all.");
+            yield return new WaitForSecondsRealtime(0.2f);
+            samples = 0;
+
+            System.Threading.Thread.Sleep(hitchMs);
+            yield return new WaitForSecondsRealtime(0.2f);
+
+            Assert.Greater(samples, MicrophoneCapture.Frequency * hitchMs / 1000,
+                "Part of what the player said while the app stood still never reached the speech recognition.");
+        }
+
         IEnumerator WaitUntilCapturingOrTimeout()
         {
             var end = Time.realtimeSinceStartup + WaitForCaptureSec;

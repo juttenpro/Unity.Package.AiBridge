@@ -725,6 +725,12 @@ namespace Tsc.AIBridge.Audio.Playback
         }
 
         /// <summary>
+        /// Whether this pause is known to be still on when a new stream starts. The player itself cannot tell a pause
+        /// from one whose resume was missed, so it answers no; a host that knows its own pause state overrides this.
+        /// </summary>
+        protected virtual bool IsPauseStillOn(PauseReason reason) => false;
+
+        /// <summary>
         /// Start streaming audio at the specified sample rate
         /// </summary>
         public void StartStream(int sampleRate)
@@ -760,12 +766,17 @@ namespace Tsc.AIBridge.Audio.Playback
                 // below reports its own start instead of being swallowed as a tail.
                 _playbackIsContinuation = false;
 
-                // Reset force stop and pause flags when starting new stream
                 // CRITICAL: Clear any stale pause state to prevent stuck audio
-                // (e.g., VR headset power off/on cycle leaving a pause reason set without a matching resume)
+                // (e.g., VR headset power off/on cycle leaving a pause reason set without a matching resume).
+                // A pause that is still on stays: the answer then waits for the resume.
                 _forceStop = false;
-                _isPaused = false;
-                _activePauseReasons.Clear();
+                _activePauseReasons.RemoveWhere(reason => !IsPauseStillOn(reason));
+                _isPaused = _activePauseReasons.Count > 0;
+                if (_isPaused)
+                {
+                    _stateBeforePause = AudioPipelineState.Streaming;
+                    _pipelineState = AudioPipelineState.Paused;
+                }
 
                 _sampleRate = sampleRate;
                 _isStreamActive = true;

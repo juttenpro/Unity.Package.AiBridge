@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using Tsc.AIBridge.Auth;
 using Tsc.AIBridge.Services;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -201,9 +202,83 @@ namespace Tsc.AIBridge.Tests.Editor
             }
         }
 
+        /// <summary>
+        /// WHY: the backend closes an idle connection. The analysis then refused to start, while its own send makes a
+        /// new connection: the lesson ended without a score.
+        /// </summary>
+        [Test]
+        public void AnAnalysisAfterALostConnection_IsSentAllTheSame()
+        {
+            var adapter = _service.WebSocketAdapter;
+            var backend = new BackendThatLostUs();
+            try
+            {
+                _service.WebSocketAdapter = backend;
+                var request = _service.RequestAnalysisAsync(AnyMessages(), "openai", "gpt-4", 0.7f, 100, "text");
+
+                Assert.AreEqual(1, backend.Sent, "The analysis was given up without trying to connect: the player gets no score.");
+                Assert.IsFalse(request.IsCompleted, "The analysis was sent but nothing waits for its answer.");
+                PendingRequests().TryGetValue(backend.RequestId, out var answer);
+                answer.SetResult(new AnalysisService.AnalysisResponse());
+            }
+            finally
+            {
+                _service.WebSocketAdapter = adapter;
+            }
+        }
+
+        [Test]
+        public void AnAnalysisThatCannotBeSent_FailsAtOnce_NotAfterTheTimeout()
+        {
+            var go = new GameObject("TestWebSocketClient");
+            try
+            {
+                var socket = go.AddComponent<Tsc.AIBridge.WebSocket.WebSocketClient>();
+                typeof(Tsc.AIBridge.WebSocket.WebSocketClient).GetField("_authService", PrivateInstance)!
+                    .SetValue(socket, new NoTokenAuthentication());
+                typeof(Tsc.AIBridge.WebSocket.WebSocketClient).GetField("_apiKeyProvider", PrivateInstance)!
+                    .SetValue(socket, new SimpleApiKeyProvider("test-api-key"));
+
+                LogAssert.Expect(LogType.Error, new Regex("Authentication failed"));
+                var send = socket.SendAnalysisRequestAsync(
+                    new Tsc.AIBridge.Messages.AnalysisRequestMessage { RequestId = "analysis-1" });
+
+                Assert.IsTrue(send.IsFaulted,
+                    "The send failed without a word, so the rule waits 30 seconds for an answer that cannot come.");
+                Assert.IsInstanceOf<InvalidOperationException>(send.Exception?.InnerException);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        private static System.Collections.Generic.List<Tsc.AIBridge.Messages.ChatMessage> AnyMessages() =>
+            new() { new Tsc.AIBridge.Messages.ChatMessage { Role = "user", Content = "Hello" } };
+
+        private sealed class NoTokenAuthentication : IAuthenticationService
+        {
+            public Task<string> GetAuthTokenAsync(string userId, string role, string apiKey) => Task.FromResult<string>(null);
+        }
+
+        private sealed class BackendThatLostUs : IWebSocketClientAdapter
+        {
+            public int Sent { get; private set; }
+            public string RequestId { get; private set; }
+
+            public void RegisterNpc(string requestId, Tsc.AIBridge.WebSocket.INpcMessageHandler handler) { }
+            public void UnregisterNpc(string requestId) { }
+
+            public Task SendAnalysisRequestAsync(Tsc.AIBridge.Messages.AnalysisRequestMessage message)
+            {
+                Sent++;
+                RequestId = message.RequestId;
+                return Task.CompletedTask;
+            }
+        }
+
         private sealed class SilentBackend : IWebSocketClientAdapter
         {
-            public bool IsConnected => true;
             public void RegisterNpc(string requestId, Tsc.AIBridge.WebSocket.INpcMessageHandler handler) { }
             public void UnregisterNpc(string requestId) { }
             public Task SendAnalysisRequestAsync(Tsc.AIBridge.Messages.AnalysisRequestMessage message) => Task.CompletedTask;

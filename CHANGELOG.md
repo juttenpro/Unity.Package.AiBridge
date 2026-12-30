@@ -4,6 +4,39 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.34.0] - 2026-12-30
+
+### Fixed
+- **No sound of the player is lost any more when the microphone's 10-second buffer goes round.** The piece around the turn (30-40 ms) was dropped, and after a hitch everything but the last piece. The buffer is now read by `MicrophoneRingCursor`. After a hitch of more than 5 seconds the sound of that hitch is still lost.
+- **An analysis request connects first instead of failing at once** when the connection was away for a moment. When it cannot be sent, the caller hears it as an exception, once.
+- **An answer that starts during a pause stays silent until that pause is over.** Starting a stream cleared every pause. The host tells which pauses are still on: `StreamingAudioPlayer.IsPauseStillOn(PauseReason)` (default: none, as before).
+- **What the NPC was heard to say is recorded before anyone hears of the interruption.** `NpcClientBase.RecordWhatWasHeard()` is called before `InterruptionManager.OnInterruption`, so a host that writes the next prompt right there no longer quotes sentences nobody heard. The default does nothing.
+- **The context cache request sends the token.** The server can close that address to strangers once older apps are gone.
+
+### Changed
+- `IWebSocketClientAdapter.IsConnected` is gone: only the check above used it. **A host with its own adapter must drop that member** if it is an explicit implementation.
+- `ContextCacheService` waits for the token before it sends; without a token it reports an error and sends nothing. `WebSocketClient.GetAuthTokenAsync()` gives a failed task when the key is not ready, instead of throwing at once.
+
+## [5.33.0] - 2026-12-30
+
+Not released on its own: part of 5.34.0.
+
+### Added
+- **A player who says something more before the NPC is heard gets one answer, to everything they said.** A new player turn for the same NPC tells the server which unanswered turn it continues (`SessionStart.continuesRequestId`) and which sentences are missing in its messages (`sentencesNotInMessages`). The server joins the sentences. Needs an ApiOrchestrator from 2026-12-30 or later; an older one ignores the fields and only answers the messages it gets.
+- `RequestOrchestrator.UnansweredSentenceTo(npcId)`: the turn that waits for an answer nobody has heard yet. Ask it before starting a turn, to know whether that turn will continue one.
+- **A second sentence that is broken off by a pause leaves the first one to the next sentence.** The first answer is refused by then, so without this it would never be answered.
+- `NpcClientBase.DropUnheardAnswer()`: throws away sound of an answer that has not been heard, and leaves a scripted clip alone.
+- `NoTranscript.answerFollows`: the last press was empty, but the sentence before it is still answered. No `OnSttFailed` then.
+
+### Changed
+- **The first of two such answers is refused on arrival**: text, sound, gestures and listener reactions. **Changes behaviour**: both answers used to arrive, and could sound through each other. What the player said, the vocal analysis and the end of the turn still arrive. The turn still ends as `Displaced`.
+- **A first sentence the server had not confirmed yet is sent and answered.** Since 5.32.1 only the second one was.
+- "Nothing heard" about a turn the player already spoke past is no longer reported.
+
+### Not changed
+- An NPC that can be heard already is interrupted as before. So are a sentence to another NPC, a line the NPC started itself, and a press that becomes no turn.
+- Tests: `OneAnswerForTwoSentencesTests`, `DropUnheardAnswerTests`; four expectations in `SpeechEndWaitsForSoundTests` changed on purpose.
+
 ## [5.32.1] - 2026-12-30
 
 ### Fixed

@@ -50,7 +50,6 @@ namespace Tsc.AIBridge.Tests.Runtime
         public void SetUp()
         {
             _mock = new CapturingMockAdapter();
-            _mock.SetConnected(true);
             AnalysisService.Instance.WebSocketAdapter = _mock;
         }
 
@@ -168,14 +167,11 @@ namespace Tsc.AIBridge.Tests.Runtime
         /// </summary>
         private class CapturingMockAdapter : IWebSocketClientAdapter
         {
-            private bool _isConnected;
             private readonly Dictionary<string, INpcMessageHandler> _handlers = new();
 
-            public bool IsConnected => _isConnected;
             public string LastRegisteredRequestId { get; private set; }
             public AnalysisRequestMessage CapturedRequest { get; private set; }
 
-            public void SetConnected(bool connected) => _isConnected = connected;
 
             public void RegisterNpc(string requestId, INpcMessageHandler handler)
             {

@@ -114,6 +114,12 @@ namespace Tsc.AIBridge.Core
         public virtual string NpcId => gameObject.GetEntityId().ToString();
 
         /// <summary>
+        /// The player cuts this NPC off. Called before the host hears of it, because the host then writes the next
+        /// request, and before the sound stops. A client that keeps a conversation record overrides this.
+        /// </summary>
+        public virtual void RecordWhatWasHeard() { }
+
+        /// <summary>
         /// Stop any ongoing audio playback
         /// </summary>
         public virtual void StopAudio()
@@ -146,6 +152,17 @@ namespace Tsc.AIBridge.Core
             // NOTE: NpcAudioPlayer also has ShutdownAudioPipeline() which handles
             // queue coroutine, scripted audio, and AudioSource muting.
             // Both are called via BroadcastMessage.
+        }
+
+        /// <summary>
+        /// Throws away the sound of an answer the player has not heard yet. A scripted clip plays on: it is no answer.
+        /// </summary>
+        public void DropUnheardAnswer()
+        {
+            _audioMessageHandler?.ClearBufferedAudio(); // waited behind a scripted clip
+
+            if (AudioPlayer != null && (AudioPlayer.IsStreamActive || AudioPlayer.HasBufferedAudio))
+                DownstreamAudioProcessor?.StopAllAudio();
         }
 
         /// <summary>

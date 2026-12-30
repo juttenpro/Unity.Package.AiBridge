@@ -200,6 +200,10 @@ namespace Tsc.AIBridge.WebSocket
         /// </summary>
         public string CachedJwtToken => (_authService as JwtAuthenticationService)?.CachedToken;
 
+        /// <summary>The token for calls to the backend, from the cache or fetched. Null when the backend gave none.</summary>
+        public async Task<string> GetAuthTokenAsync() => // async: a key that is not ready is a failed task, not an exception in the caller
+            await _authService.GetAuthTokenAsync("UnifiedConnection", Constants.DefaultPlayerRole, _apiKeyProvider.GetOrchestratorApiKey());
+
         // Events for connection lifecycle
         public event Action OnConnected;
         public event Action<NativeWebSocket.WebSocketCloseCode> OnDisconnected;
@@ -312,6 +316,19 @@ namespace Tsc.AIBridge.WebSocket
 
                 if (enableVerboseLogging)
                     Debug.Log($"[UnifiedWebSocket] Registered NPC for RequestId: {requestId}");
+            }
+        }
+
+        /// <summary>
+        /// From here on only what the player said in this turn still reaches its handler, and that the turn is done.
+        /// The answer is refused. Does nothing for a turn without a handler.
+        /// </summary>
+        internal void KeepOnlySentenceOf(string requestId)
+        {
+            lock (_routingLock)
+            {
+                if (_npcHandlers.TryGetValue(requestId, out var handler) && !(handler is SentenceOnlyHandler))
+                    _npcHandlers[requestId] = new SentenceOnlyHandler(handler);
             }
         }
 
@@ -678,24 +695,19 @@ namespace Tsc.AIBridge.WebSocket
         }
 
         /// <summary>
-        /// Send AnalysisRequest message for conversation analysis
+        /// Send AnalysisRequest message for conversation analysis. Throws when it could not be sent, so the caller does
+        /// not wait for an answer that cannot come. The caller reports the failure.
         /// </summary>
         public async Task SendAnalysisRequestAsync(AnalysisRequestMessage message)
         {
             // Ensure connection before sending (follows WebSocketClient pattern)
             if (!await EnsureConnectionAsync())
-            {
-                ReportConnectionFailure("Connection lost. Please try again.", "[UnifiedWebSocket] Failed to establish connection for AnalysisRequest");
-                return;
-            }
+                throw new InvalidOperationException("Failed to establish connection for AnalysisRequest");
 
             // Capture local reference to prevent race condition
             var webSocket = _webSocket;
             if (webSocket == null || !webSocket.IsConnected)
-            {
-                ReportConnectionFailure("Connection interrupted. Please try again.", "[UnifiedWebSocket] Connection lost after EnsureConnectionAsync for AnalysisRequest");
-                return;
-            }
+                throw new InvalidOperationException("Connection lost after EnsureConnectionAsync for AnalysisRequest");
 
             await webSocket.SendJsonAsync(message);
             if (enableVerboseLogging)
@@ -835,10 +847,7 @@ namespace Tsc.AIBridge.WebSocket
                 {
                     // Get JWT token
                     var jwtStartTime = System.DateTime.Now;
-                    var jwtToken = await _authService.GetAuthTokenAsync(
-                        "UnifiedConnection",
-                        Constants.DefaultPlayerRole,
-                        _apiKeyProvider.GetOrchestratorApiKey());
+                    var jwtToken = await GetAuthTokenAsync();
                     var jwtDuration = (System.DateTime.Now - jwtStartTime).TotalMilliseconds;
                     if (enableVerboseLogging)
                         Debug.Log($"[UnifiedWebSocket] JWT token generation took {jwtDuration:F0}ms");
@@ -1361,10 +1370,7 @@ namespace Tsc.AIBridge.WebSocket
             try
             {
                 var startTime = System.DateTime.Now;
-                var token = await _authService.GetAuthTokenAsync(
-                    "UnifiedConnection",
-                    Constants.DefaultPlayerRole,
-                    _apiKeyProvider.GetOrchestratorApiKey());
+                var token = await GetAuthTokenAsync();
 
                 var duration = (System.DateTime.Now - startTime).TotalMilliseconds;
 

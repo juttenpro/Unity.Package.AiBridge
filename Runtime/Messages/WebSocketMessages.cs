@@ -82,6 +82,20 @@ namespace Tsc.AIBridge.Messages
         public List<ChatMessage> Messages;
 
         /// <summary>
+        /// The turn this one continues: the player said more before hearing that answer. The server gives one answer to
+        /// both. Null (omitted) for a normal turn.
+        /// </summary>
+        [JsonProperty("continuesRequestId", NullValueHandling = NullValueHandling.Ignore)]
+        public string ContinuesRequestId { get; set; }
+
+        /// <summary>
+        /// With <see cref="ContinuesRequestId"/>: the unanswered turns whose sentence is not in <see cref="Messages"/>,
+        /// because its text had not arrived. Every other sentence counts as present.
+        /// </summary>
+        [JsonProperty("sentencesNotInMessages", NullValueHandling = NullValueHandling.Ignore)]
+        public IReadOnlyList<string> SentencesNotInMessages { get; set; }
+
+        /// <summary>
         /// Speech-to-text provider ("google" or "azure")
         /// </summary>
         [JsonProperty("sttProvider")]
@@ -1077,6 +1091,10 @@ namespace Tsc.AIBridge.Messages
 
         [JsonProperty("confidence")]
         public float? Confidence;
+
+        /// <summary>Nothing was heard, but an answer comes: this turn continues another one, whose sentence is answered.</summary>
+        [JsonProperty("answerFollows")]
+        public bool AnswerFollows;
     }
 
     /// <summary>

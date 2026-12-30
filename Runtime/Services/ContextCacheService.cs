@@ -113,10 +113,21 @@ namespace Tsc.AIBridge.Services
             }
 
             // Get base URL from WebSocketClient
-            var baseUrl = WebSocketClient.Instance?.ApiBaseUrl;
+            var client = WebSocketClient.Instance;
+            var baseUrl = client != null ? client.ApiBaseUrl : null;
             if (string.IsNullOrEmpty(baseUrl))
             {
                 onError?.Invoke("API base URL not configured. Ensure WebSocketClient is initialized.");
+                yield break;
+            }
+
+            var tokenTask = client.GetAuthTokenAsync();
+            while (!tokenTask.IsCompleted)
+                yield return null;
+
+            if (tokenTask.IsFaulted || string.IsNullOrEmpty(tokenTask.Result))
+            {
+                onError?.Invoke("No authentication token for the cache request");
                 yield break;
             }
 
@@ -130,18 +141,9 @@ namespace Tsc.AIBridge.Services
                 ttlMinutes = ttlMinutes
             };
 
-            var jsonBody = JsonConvert.SerializeObject(request);
-            var bodyBytes = Encoding.UTF8.GetBytes(jsonBody);
-
             Debug.Log($"{LogTag} Ensuring cache exists: key='{cacheKey}', model='{model}', ttl={ttlMinutes}min");
 
-            using var webRequest = new UnityWebRequest(url, "POST")
-            {
-                uploadHandler = new UploadHandlerRaw(bodyBytes),
-                downloadHandler = new DownloadHandlerBuffer()
-            };
-
-            webRequest.SetRequestHeader(ApiEndpoints.ContentTypeHeader, ApiEndpoints.ContentTypeJson);
+            using var webRequest = CreateRequest(url, request, tokenTask.Result);
 
             yield return webRequest.SendWebRequest();
 
@@ -177,6 +179,19 @@ namespace Tsc.AIBridge.Services
                 Debug.LogError($"{LogTag} {errorMsg}");
                 onError?.Invoke(errorMsg);
             }
+        }
+
+        internal static UnityWebRequest CreateRequest(string url, EnsureCacheRequest request, string authToken)
+        {
+            var webRequest = new UnityWebRequest(url, "POST")
+            {
+                uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(request))),
+                downloadHandler = new DownloadHandlerBuffer()
+            };
+
+            webRequest.SetRequestHeader(ApiEndpoints.ContentTypeHeader, ApiEndpoints.ContentTypeJson);
+            webRequest.SetRequestHeader(ApiEndpoints.AuthorizationHeader, $"Bearer {authToken}");
+            return webRequest;
         }
 
         /// <summary>
