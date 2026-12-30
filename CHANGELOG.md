@@ -4,6 +4,22 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.32.0] - 2026-12-30
+
+### Changed
+- **A player who is still talking when a pause begins is not heard.** The recording stops at once, also while the talk button is held, and the turn ends as `Cancelled` with a SessionCancel: no end of speech, no answer, no `OnSttFailed`. **Changes behaviour**: with the headset's button the recording ran on and the turn stayed open for ever; with a screen button or voice activation the half sentence was sent and answered. Applies to every caller of `HandlePauseStateChange(true)`, so also to an app that goes to the background.
+- A player who had just let go of the talk button has finished. That sentence keeps its answer, also when it still waits for a lost connection to come back.
+- A press that is no turn yet (while the NPC thinks or talks) only loses its recording. The previous turn keeps its answer, and is no longer handed in a second time by the pause.
+
+### Added
+- `SpeechInputHandler.AbandonRecording()`: ends a recording also while the talk button is held. `SpeechInputHandler.IsCatchingLastWord`.
+
+### Fixed
+- **A turn that is cancelled before the server confirmed it no longer holds up the next one.** The queue waited five seconds for that confirmation and then sent the first sound of the newer turn before its SessionStart.
+- **A dropped turn whose sending fails later no longer ends the turn the player is speaking by then.** That one ended as "nothing heard".
+- Cancelling a turn while the player talks no longer hands the half sentence in just before the cancel. With `cancelBackendAnswer: false` it is still handed in.
+- Tests: `PauseWhileSpeakingTests`.
+
 ## [5.31.0] - 2026-12-29
 
 ### Added

@@ -226,6 +226,7 @@ namespace Tsc.AIBridge.Input
         // Recording state
         private bool _isRecording;
         private bool _isPttPressed;
+        private bool _isTalkButtonReleased; // since the last press; a recording without the button leaves it false
         private float _pttPressTime;
         private Coroutine _stopRecordingCoroutine;
 
@@ -414,6 +415,7 @@ namespace Tsc.AIBridge.Input
                 return;
 
             _isRecording = true;
+            _isTalkButtonReleased = false;
 
             // IMPORTANT: Microphone is normally already running (started in MicrophoneCapture.Start())
             // This prevents hardware switching delays (headset mode, ANC adjustment, etc.)
@@ -483,6 +485,22 @@ namespace Tsc.AIBridge.Input
                 return;
             }
 
+            EndRecording();
+        }
+
+        /// <summary>
+        /// The talk button is up and the recording only runs on to catch the last word: the player has finished.
+        /// </summary>
+        public bool IsCatchingLastWord => _isRecording && _isTalkButtonReleased;
+
+        /// <summary>
+        /// Ends the recording now, also while the talk button is still held. For a sentence that no longer counts.
+        /// Letting go of the button afterwards does nothing; the next press records again.
+        /// </summary>
+        public void AbandonRecording() => EndRecording();
+
+        private void EndRecording()
+        {
             if (!_isRecording)
                 return;
 
@@ -684,6 +702,7 @@ namespace Tsc.AIBridge.Input
 
             _isPttPressed = true;
             _pttPressTime = Time.time;
+            _isTalkButtonReleased = false;
 
             OnPttButtonPressed?.Invoke();
 
@@ -702,6 +721,7 @@ namespace Tsc.AIBridge.Input
         private void OnPttReleased(InputAction.CallbackContext context)
         {
             _isPttPressed = false;
+            _isTalkButtonReleased = true;
 
             OnPttButtonReleased?.Invoke();
 

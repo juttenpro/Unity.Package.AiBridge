@@ -475,23 +475,8 @@ namespace Tsc.AIBridge.Core
 
             if (isPaused)
             {
-                // Pause - stop any active recording to prevent orphaned state
-                // CRITICAL: Without this, recording state persists during pause while
-                // the active request session may complete, causing "no active request" errors
-                if (_isRequestActive && speechInputHandler != null && speechInputHandler.IsRecording)
-                {
-                    if (enableVerboseLogging)
-                        Debug.Log($"[RequestOrchestrator] {source} paused during recording - stopping recording to prevent state desync");
-
-                    // Stop recording cleanly
-                    speechInputHandler.StopRecording();
-
-                    // Reset request state
-                    _isRequestActive = false;
-
-                    // Clear reconnection buffer to prevent stale audio
-                    _reconnectionAudioBuffer.Clear();
-                }
+                if (speechInputHandler != null && speechInputHandler.IsRecording)
+                    EndRecordingForPause(source);
 
                 // CRITICAL: Pause ALL NPC audio playback to prevent NPCs talking during pause
                 // Find all NPC clients in scene and pause their audio
@@ -527,6 +512,32 @@ namespace Tsc.AIBridge.Core
                 if (enableVerboseLogging)
                     Debug.Log($"[RequestOrchestrator] {source} resumed - ready for new recording");
             }
+        }
+
+        /// <summary>
+        /// A player who is still talking when the pause begins is not heard: the sentence is dropped, no answer
+        /// comes, and the player talks again afterwards. One who had just let go of the button has finished, and
+        /// that sentence keeps its answer.
+        /// </summary>
+        private void EndRecordingForPause(string source)
+        {
+            if (speechInputHandler.IsCatchingLastWord)
+            {
+                speechInputHandler.StopRecording();
+                return;
+            }
+
+            // First, so that the end of the recording does not hand the sentence in.
+            _isRequestActive = false;
+            speechInputHandler.AbandonRecording();
+
+            // A press while the NPC thinks or talks is no turn yet. The microphone's turn is then still the
+            // previous one, which the player did finish.
+            if (_micSession == null || !_turns.IsBeingSpokenInto(_micSession.RequestId))
+                return;
+
+            _reconnectionAudioBuffer.Clear();
+            CancelCurrentSession($"{source} while the player was talking");
         }
 
         /// <summary>
@@ -851,6 +862,10 @@ namespace Tsc.AIBridge.Core
                     if (enableVerboseLogging)
                         Debug.Log("[RequestOrchestrator] Discarded buffered audio due to session cancellation");
                 }
+
+                // First, so that the end of the recording does not hand in a sentence nobody wants an answer to.
+                if (cancelBackendAnswer)
+                    _isRequestActive = false;
 
                 // Stop any ongoing recording
                 speechInputHandler?.StopRecording();
@@ -1771,6 +1786,9 @@ namespace Tsc.AIBridge.Core
             // the microphone belongs to that one.
             var requestId = _micSession.RequestId;
 
+            // Now, not when the backend hears it: until the connection is back this is a finished sentence too.
+            _turns.SpeechEnded(requestId);
+
             // CRITICAL: Handle reconnection scenario gracefully with robust state detection
             if (_webSocketClient == null || !_webSocketClient.IsConnected)
             {
@@ -1895,8 +1913,6 @@ namespace Tsc.AIBridge.Core
 
             try
             {
-                _turns.SpeechEnded(requestId);
-
                 // Send EndOfSpeech - indicates user stopped speaking
                 await _webSocketClient.SendEndOfSpeechAsync(requestId);
                 if (enableVerboseLogging)
@@ -2338,8 +2354,9 @@ namespace Tsc.AIBridge.Core
                     }
 
                     // CRITICAL: release the turn here. Leaving it armed is what made this surface
-                    // minutes later at push-to-talk release instead of now.
-                    AbortActiveTurn("SessionStart could not be sent");
+                    // minutes later at push-to-talk release instead of now. By id: when this one was
+                    // dropped in the meantime, the microphone belongs to a newer turn.
+                    FailTurn(request.RequestId, "SessionStart could not be sent");
                     yield break;
                 }
 
@@ -2360,13 +2377,18 @@ namespace Tsc.AIBridge.Core
                     // Wait for SessionStarted confirmation (max 5 seconds)
                     var timeout = 5.0f;
                     var elapsed = 0f;
-                    while (!sessionStartedReceived && elapsed < timeout)
+                    while (!sessionStartedReceived && elapsed < timeout && !_turns.IsForgotten(request.RequestId))
                     {
                         yield return null;
                         elapsed += Time.deltaTime;
                     }
 
                     request.NpcClient.OnSessionStarted -= sessionStartedHandler;
+
+                    // Cancelled in the meantime: no confirmation comes, and what waits in the buffer now is
+                    // the sound of a newer turn.
+                    if (_turns.IsForgotten(request.RequestId))
+                        yield break;
 
                     if (sessionStartedReceived)
                     {

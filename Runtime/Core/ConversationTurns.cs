@@ -134,12 +134,16 @@ namespace Tsc.AIBridge.Core
             return result;
         }
 
-        /// <summary>The player finished speaking into this turn and the backend knows it.</summary>
+        /// <summary>The player finished speaking into this turn, also when the backend still has to hear it.</summary>
         public void SpeechEnded(string requestId)
         {
             if (TryGetOpen(requestId, out var turn))
                 turn.SpeechEnded = true;
         }
+
+        /// <summary>The player has not finished speaking into this turn.</summary>
+        public bool IsBeingSpokenInto(string requestId) =>
+            TryGetOpen(requestId, out var turn) && turn.SpokenByPlayer && !turn.SpeechEnded;
 
         /// <summary>Whether an answer can still come when nobody touches this turn any more.</summary>
         public bool CanFinishByItself(string requestId) =>
