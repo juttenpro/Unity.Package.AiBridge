@@ -147,6 +147,7 @@ namespace Tsc.AIBridge.Core
 
         private WebSocketClient _webSocketClient;
         private ConversationSession _micSession;
+        private HeldSentence _micSentence; // of the turn above
 
         // Every turn that has been started and not yet ended, keyed on its RequestId. Introduced
         // alongside _micSession on purpose: this step changes no meaning and no behaviour, it only
@@ -350,6 +351,7 @@ namespace Tsc.AIBridge.Core
             ForceReleaseTurnRouting(abortedRequestId);
             _micSession = null;
             _isProcessingRequest = false;
+            _reconnectionAudioBuffer.Clear(); // or it goes out in front of the next sentence
             _turns.BreakOff(abortedRequestId, TurnEndReason.Failed);
         }
 
@@ -696,6 +698,7 @@ namespace Tsc.AIBridge.Core
             var npcName = npcClient.NpcName;
             SetMicSession(new ConversationSession(npcName, requestId, npcConfig.Id,
                 conversationRequest.OnPlayerTurnsAway));
+            _micSentence = new HeldSentence();
 
             if (enableVerboseLogging)
                 Debug.Log($"[RequestOrchestrator] Created session immediately: {requestId} for {npcName}");
@@ -724,6 +727,7 @@ namespace Tsc.AIBridge.Core
             {
                 NpcConfig = npcConfig,
                 RequestId = requestId,  // Use same RequestId as session
+                Sentence = _micSentence,
                 Request = conversationRequest,
                 NpcClient = npcClient,
                 Messages = messages,
@@ -855,8 +859,10 @@ namespace Tsc.AIBridge.Core
                 if (enableVerboseLogging)
                     Debug.Log($"[RequestOrchestrator] Cancelling session {_micSession.RequestId}: {reason}");
 
-                // Discard any buffered audio (RuleSystem rejection or interruption)
-                if (speechInputHandler?.AudioStreamProcessor != null)
+                // Discard any buffered audio (RuleSystem rejection or interruption). Not of a sentence the player has
+                // finished and still wants answered: only its last word is being caught.
+                var isFinished = !cancelBackendAnswer && speechInputHandler != null && speechInputHandler.IsCatchingLastWord;
+                if (!isFinished && speechInputHandler?.AudioStreamProcessor != null)
                 {
                     speechInputHandler.AudioStreamProcessor.DiscardBuffer();
                     if (enableVerboseLogging)
@@ -1465,7 +1471,7 @@ namespace Tsc.AIBridge.Core
         /// the player switched NPCs.
         ///
         /// Armed when the turn could first produce a signal, which is NOT when its request was sent:
-        /// * player turn — at EndOfSpeech. The backend cannot transcribe speech that is still being
+        /// * player turn — when the player lets go. The backend cannot transcribe speech that is still being
         ///   spoken, so a push-to-talk hold longer than the timeout used to fail a perfectly healthy
         ///   turn from inside the watchdog.
         /// * NPC-initiated turn — right after the TextInput send, which is also its first opportunity.
@@ -1760,7 +1766,56 @@ namespace Tsc.AIBridge.Core
         }
 
         /// <summary>
-        /// Handle recording stopped event from SpeechInputHandler.
+        /// Handle recording stopped event from SpeechInputHandler: the player finished this sentence.
+        /// The backend hears so at once, or right behind the sound when that is still held.
+        /// </summary>
+        private void HandleRecordingStopped()
+        {
+            // Only when there's an active request
+            if (!_isRequestActive || _micSession == null)
+            {
+                if (enableVerboseLogging)
+                    Debug.LogWarning("[RequestOrchestrator] Recording stopped but no active request - messages not sent");
+                return;
+            }
+
+            var requestId = _micSession.RequestId;
+
+            // A press that never became a turn: the microphone still has the previous one, which was finished before.
+            if (_turns.HasSpeechEnded(requestId))
+                return;
+
+            // Now, not when the backend hears it: until then this is a finished sentence too.
+            _turns.SpeechEnded(requestId);
+
+            // The player waits for an answer from here on, whatever the message below still has to wait for.
+            // Here also because the active NPC is certainly the one that was spoken to.
+            var tracker = GetLatencyTracker(_activeNpcClient);
+            if (tracker != null)
+            {
+                tracker.StartMeasurement();
+                if (enableVerboseLogging)
+                    Debug.Log($"[RequestOrchestrator] StartMeasurement() called for {_activeNpcClient?.NpcName} at PTT release");
+            }
+            else
+            {
+                if (enableVerboseLogging)
+                    Debug.LogWarning($"[RequestOrchestrator] Could not call StartMeasurement() - LatencyTracker is null");
+            }
+
+            // Also when the message below never goes out: then no signal ever comes, and only this watch still
+            // ends the turn.
+            StartCoroutine(TurnFirstSignalWatchdog(requestId));
+
+            // The backend would close a sentence it has not heard yet as an empty press, and drop the sound that
+            // comes after. ProcessAudioRequest sends the sound and then the end.
+            if (_micSentence is { IsHeld: true })
+                _micSentence.Finish(speechInputHandler.AudioStreamProcessor.TakeBuffer());
+            else
+                SendSpeechEnd(requestId);
+        }
+
+        /// <summary>
         /// Sends EndOfSpeech and EndOfAudio messages to backend to trigger transcription.
         ///
         /// ROBUSTNESS FEATURES:
@@ -1769,25 +1824,14 @@ namespace Tsc.AIBridge.Core
         /// - Validates GameObject lifetime during async operations
         /// - Uses WebSocket state instead of heuristics for reconnection detection
         /// </summary>
-        private async void HandleRecordingStopped()
+        /// <param name="requestId">
+        /// The turn, for the whole method: at every wait below, and before it, the player can turn to another NPC,
+        /// and then the microphone belongs to that one.
+        /// </param>
+        private async void SendSpeechEnd(string requestId)
         {
             if (enableVerboseLogging)
                 Debug.Log("[RequestOrchestrator] Recording stopped - sending EndOfSpeech and EndOfAudio");
-
-            // Only send messages if there's an active request
-            if (!_isRequestActive || _micSession == null)
-            {
-                if (enableVerboseLogging)
-                    Debug.LogWarning("[RequestOrchestrator] Recording stopped but no active request - messages not sent");
-                return;
-            }
-
-            // This turn, for the whole method: at every wait below the player can turn to another NPC, and then
-            // the microphone belongs to that one.
-            var requestId = _micSession.RequestId;
-
-            // Now, not when the backend hears it: until the connection is back this is a finished sentence too.
-            _turns.SpeechEnded(requestId);
 
             // CRITICAL: Handle reconnection scenario gracefully with robust state detection
             if (_webSocketClient == null || !_webSocketClient.IsConnected)
@@ -1891,24 +1935,10 @@ namespace Tsc.AIBridge.Core
                         "[RequestOrchestrator] Cannot send end messages - WebSocket not connected and no reconnection in progress");
 
                     // Notify RuleSystem so IsReactionBusy resets (prevents permanent NPC freeze)
-                    AbortActiveTurn("no connection at push-to-talk release");
+                    FailTurn(requestId, "no connection at push-to-talk release");
 
                     return;
                 }
-            }
-
-            // Start latency measurement - from PTT release to audio playback start
-            var tracker = GetLatencyTracker(_activeNpcClient);
-            if (tracker != null)
-            {
-                tracker.StartMeasurement();
-                if (enableVerboseLogging)
-                    Debug.Log($"[RequestOrchestrator] StartMeasurement() called for {_activeNpcClient?.NpcName} at PTT release");
-            }
-            else
-            {
-                if (enableVerboseLogging)
-                    Debug.LogWarning($"[RequestOrchestrator] Could not call StartMeasurement() - LatencyTracker is null");
             }
 
             try
@@ -1932,11 +1962,6 @@ namespace Tsc.AIBridge.Core
             {
                 Debug.LogError($"[RequestOrchestrator] Failed to send end messages: {ex.Message}");
             }
-
-            // NOW the turn can produce a signal, so now its budget starts. Also when sending failed: then no
-            // signal ever comes, and only this watch still ends the turn.
-            if (this != null)
-                StartCoroutine(TurnFirstSignalWatchdog(requestId));
         }
 
         #endregion
@@ -2338,14 +2363,15 @@ namespace Tsc.AIBridge.Core
                 var sendTask = _webSocketClient.SendSessionStartAsync(sessionStartMessage);
                 yield return new WaitUntil(() => sendTask.IsCompleted);
 
-                if (sendTask.IsFaulted)
+                // Not only faulted: a socket that closes during the send cancels it.
+                if (!sendTask.IsCompletedSuccessfully)
                 {
                     // Recoverable: SendSessionStartAsync already tried EnsureConnectionAsync (fresh
                     // JWT + rebuilt socket) and could not reach the backend for THIS turn. The next
                     // push-to-talk tries again, so this must not raise the fatal restart popup.
                     UserErrorLogger.LogRecoverableError(
                         "Connection lost. Please try again.",
-                        $"[RequestOrchestrator] Failed to send SessionStart: {sendTask.Exception?.GetBaseException().Message}");
+                        $"[RequestOrchestrator] Failed to send SessionStart: {sendTask.Exception?.GetBaseException().Message ?? "cancelled"}");
 
                     // Unsubscribe on error
                     if (request.NpcClient != null)
@@ -2366,7 +2392,7 @@ namespace Tsc.AIBridge.Core
                 // Deliberately NOT arming the watchdog here. The backend's first possible signal for a
                 // player turn is a transcript, and it cannot produce one while the player is still
                 // speaking — so a push-to-talk hold longer than turnFirstSignalTimeoutSeconds failed a
-                // healthy turn. HandleRecordingStopped arms it once EndOfSpeech is away.
+                // healthy turn. HandleRecordingStopped arms it when the player lets go.
 
                 // Wait for SessionStarted confirmation from backend before flushing
                 if (request.NpcClient != null)
@@ -2405,8 +2431,12 @@ namespace Tsc.AIBridge.Core
                     Debug.LogWarning("[RequestOrchestrator] Cannot wait for SessionStarted - no active NPC client, flushing immediately (may cause STT issues)");
                 }
 
-                // Now flush buffered audio to WebSocket (after backend is ready)
-                if (speechInputHandler?.AudioStreamProcessor != null)
+                // The backend is ready for what the player said. A finished sentence has its own sound; what waits in
+                // the buffer then is of a newer press, also when that is no turn yet.
+                request.Sentence.LetGo();
+                if (request.Sentence.Sound != null)
+                    SendFinishedSentence(request.RequestId, request.Sentence.Sound);
+                else if (speechInputHandler?.AudioStreamProcessor != null && _micSession?.RequestId == request.RequestId)
                 {
                     speechInputHandler.AudioStreamProcessor.FlushBuffer();
                     if (enableVerboseLogging)
@@ -2429,6 +2459,31 @@ namespace Tsc.AIBridge.Core
             {
                 _isProcessingRequest = false;
             }
+        }
+
+        /// <summary>
+        /// Sends a sentence that waited for the backend: its sound, and only then its end. Without a connection it is
+        /// lost, because a new connection does not know this turn.
+        /// </summary>
+        private void SendFinishedSentence(string requestId, IReadOnlyList<byte[]> sound)
+        {
+            if (!_webSocketClient.IsConnected)
+            {
+                // The player hears about it, unless they already left this sentence behind for a newer one.
+                if (_turns.IsOpen(requestId))
+                    UserErrorLogger.LogRecoverableError(
+                        "Connection lost. Please try again.",
+                        "[RequestOrchestrator] Cannot send a finished sentence - WebSocket not connected");
+                FailTurn(requestId, "no connection when its sentence could be sent");
+                return;
+            }
+
+            // A newer sentence to the same NPC took over: with the sound this one would get an answer too, and those
+            // two run through each other in one voice. Without it the backend closes the turn as an empty press.
+            if (_turns.IsOpen(requestId))
+                foreach (var chunk in sound)
+                    _ = _webSocketClient.SendBinaryAsync(chunk);
+            SendSpeechEnd(requestId);
         }
 
         /// <summary>
@@ -2766,6 +2821,7 @@ namespace Tsc.AIBridge.Core
         {
             public INpcConfiguration NpcConfig;
             public string RequestId;
+            public HeldSentence Sentence;
             public ConversationRequest Request;
             public NpcClientBase NpcClient;
             public List<ChatMessage> Messages;

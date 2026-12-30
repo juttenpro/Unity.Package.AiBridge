@@ -1,22 +1,11 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using Tsc.AIBridge.Audio.Capture;
-using Tsc.AIBridge.Audio.Processing;
 using Tsc.AIBridge.Core;
-using Tsc.AIBridge.Input;
-using Tsc.AIBridge.Messages;
-using Tsc.AIBridge.Utilities;
-using Tsc.AIBridge.WebSocket;
 using UnityEngine;
 using UnityEngine.TestTools;
-using Object = UnityEngine.Object;
 
 namespace Tsc.AIBridge.Tests.Runtime
 {
@@ -34,53 +23,8 @@ namespace Tsc.AIBridge.Tests.Runtime
     /// NOT COVERED: real sound, a real connection, and what the rules of a course do with the end.
     /// </summary>
     [TestFixture]
-    public class PauseWhileSpeakingTests
+    public class PauseWhileSpeakingTests : PlayerSpeechTestBase
     {
-        private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
-
-        /// <summary>The headset's button, which the recording follows; or a screen button, which starts and stops it itself.</summary>
-        public enum TalkButton { Headset, Screen }
-
-        private readonly List<GameObject> _objects = new List<GameObject>();
-        private RequestOrchestrator _orchestrator;
-        private SpeechInputHandler _speechInput;
-        private RecordingSocket _socket;
-        private StandInNpc _npc;
-        private List<TurnEnded> _ended;
-        private int _recordingsStopped;
-        private int _noSpeechReports;
-
-        [SetUp]
-        public void SetUp()
-        {
-            _objects.Clear();
-            Create<AudioListener>("Listener");
-            Create<StandInMicrophone>("Speech input");
-            _speechInput = _objects[_objects.Count - 1].AddComponent<SpeechInputHandler>();
-            _socket = Create<RecordingSocket>("Socket");
-            _npc = Create<StandInNpc>("Npc");
-            _orchestrator = Create<RequestOrchestrator>("Orchestrator");
-
-            _orchestrator.speechInputHandler = _speechInput;
-            SetField("_webSocketClient", _socket);
-            _orchestrator.SetNpcProvider(new Provider(_npc));
-
-            _ended = new List<TurnEnded>();
-            _recordingsStopped = 0;
-            _noSpeechReports = 0;
-            _orchestrator.TurnEnded += _ended.Add;
-            _orchestrator.OnSttFailed += _ => _noSpeechReports++;
-            _speechInput.OnRecordingStopped += () => _recordingsStopped++;
-        }
-
-        [TearDown]
-        public void TearDown()
-        {
-            foreach (var created in _objects)
-                if (created != null)
-                    Object.DestroyImmediate(created);
-        }
-
         [UnityTest]
         public IEnumerator PausingWhileThePlayerTalks_DropsTheSentence([Values] TalkButton button)
         {
@@ -335,160 +279,6 @@ namespace Tsc.AIBridge.Tests.Runtime
             AssertEnds("Its answer is still to come.");
         }
 
-        // --- driving --------------------------------------------------------------------------------
-
-        private IEnumerator SpeakTo(string requestId, TalkButton button, bool serverIsReady = true)
-        {
-            yield return null; // Unity's Start wires the two together
-            Press(button);
-            Ask(requestId);
-            yield return null;
-            yield return null;
-            CollectionAssert.Contains(_socket.Started, requestId, "precondition: the turn is under way");
-            if (!serverIsReady)
-                yield break;
-
-            _npc.ServerIsReady();
-            yield return null;
-            yield return null;
-        }
-
-        private void Press(TalkButton button)
-        {
-            if (button == TalkButton.Headset)
-                CallInput("OnPttPressed");
-            else
-                _speechInput.StartRecording();
-        }
-
-        private void Release(TalkButton button)
-        {
-            if (button == TalkButton.Headset)
-                CallInput("OnPttReleased");
-            else
-                _speechInput.StopRecording();
-        }
-
         private void Pause() => _orchestrator.HandlePauseStateChange(true, "test");
-
-        private void Ask(string requestId) => _orchestrator.StartConversationRequest(new ConversationRequest
-        {
-            RequestId = requestId,
-            NpcId = "npc-marc",
-            Messages = new List<ChatMessage> { new ChatMessage { Role = "system", Content = "Test" } }
-        });
-
-        /// <summary>One encoded piece of sound. The encoder itself is native code.</summary>
-        private void Encoded(byte content)
-        {
-            var field = typeof(AudioStreamProcessor).GetField("OnOpusAudioEncoded", PrivateInstance);
-            Assert.IsNotNull(field, "OnOpusAudioEncoded not found on AudioStreamProcessor");
-            ((Action<byte[]>)field.GetValue(_speechInput.AudioStreamProcessor)).Invoke(new[] { content });
-        }
-
-        /// <summary>The two handlers of the input action; null stands for its empty context.</summary>
-        private void CallInput(string name)
-        {
-            var method = typeof(SpeechInputHandler).GetMethod(name, PrivateInstance);
-            Assert.IsNotNull(method, $"{name} not found on SpeechInputHandler");
-            method.Invoke(_speechInput, new object[] { null });
-        }
-
-        private void AssertEnds(string because, params (string id, TurnEndReason reason)[] expected) =>
-            CollectionAssert.AreEqual(expected, _ended.Select(t => (t.RequestId, t.Reason)).ToArray(), because);
-
-        private T Create<T>(string name) where T : Component
-        {
-            var created = new GameObject(name);
-            _objects.Add(created);
-            return created.AddComponent<T>();
-        }
-
-        private void SetField(string name, object value)
-        {
-            var field = typeof(RequestOrchestrator).GetField(name, PrivateInstance);
-            Assert.IsNotNull(field, $"{name} not found on RequestOrchestrator");
-            field.SetValue(_orchestrator, value);
-        }
-
-        // --- stand-ins ------------------------------------------------------------------------------
-
-        private sealed class RecordingSocket : WebSocketClient
-        {
-            public List<string> Started { get; } = new List<string>();
-            public List<string> Finished { get; } = new List<string>();
-            public List<string> Cancelled { get; } = new List<string>();
-            public List<byte> Audio { get; } = new List<byte>();
-
-            // Hides the real start-up, which opens a connection.
-            private void Awake() { }
-            private void Start() { }
-
-            public bool Connected { get; set; } = true;
-            public Task Starting { get; set; } = Task.CompletedTask;
-
-            public override bool IsConnected => Connected;
-
-            public override Task SendSessionStartAsync(SessionStartMessage message, CancellationToken cancellationToken = default)
-            {
-                Started.Add(message.RequestId);
-                return Starting;
-            }
-
-            public override Task SendEndOfSpeechAsync(string requestId, CancellationToken cancellationToken = default) =>
-                Note(Finished, "speech " + requestId);
-
-            public override Task SendEndOfAudioAsync(string requestId, CancellationToken cancellationToken = default) =>
-                Note(Finished, "audio " + requestId);
-
-            public override Task SendSessionCancelAsync(SessionCancelMessage message) => Note(Cancelled, message.RequestId);
-
-            public override Task SendBinaryAsync(byte[] data)
-            {
-                Audio.AddRange(data);
-                return Task.CompletedTask;
-            }
-
-            private static Task Note(List<string> list, string what)
-            {
-                list.Add(what);
-                return Task.CompletedTask;
-            }
-        }
-
-        private sealed class StandInNpc : NpcClientBase
-        {
-            public override string NpcName => "Marc";
-            protected override void ValidateConfiguration() { }
-            public override void OnBinaryMessage(byte[] data) { }
-            public void ServerIsReady() => MetadataHandler.ProcessMessage("{\"type\":\"SessionStarted\"}");
-        }
-
-#pragma warning disable CS0067 // the interfaces ask for these events; nothing here raises them
-        private sealed class StandInMicrophone : MonoBehaviour, IAudioCaptureProvider
-        {
-            public event Action OnCaptureStarted;
-            public event Action OnCaptureStopped;
-            public event Action<float[]> OnAudioDataAvailable;
-            public event Action<string> OnError;
-            public bool IsCapturing => true;
-            public int SampleRate => 16000;
-            public int Channels => 1;
-            public float CurrentVolume => 0f;
-            public string SelectedDevice => "Stand-in";
-            public void StartCapture() { }
-            public void StopCapture() { }
-            public bool SelectDevice(string deviceName) => true;
-            public string[] GetAvailableDevices() => new[] { "Stand-in" };
-        }
-
-        private sealed class Provider : INpcProvider
-        {
-            private readonly NpcClientBase _npc;
-            public Provider(NpcClientBase npc) => _npc = npc;
-            public INpcConfiguration GetNpcConfiguration(string npcId) => null;
-            public NpcClientBase GetNpcClient(string npcId) => _npc;
-        }
-#pragma warning restore CS0067
     }
 }

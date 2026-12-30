@@ -4,6 +4,25 @@ All notable changes to the SimulationCrew AI Bridge Core package will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.32.1] - 2026-12-30
+
+### Fixed
+- **A sentence that was finished before the server confirmed the turn is heard.** Its sound was held until that confirmation, but EndOfSpeech and EndOfAudio were not: the server closed the turn as an empty press and dropped the sound that followed. The end now goes out right behind the sound. Nothing changes when the server was already ready.
+- **Letting go while the connection is still being made no longer throws the sentence away.** It waits for the turn to be started. When that fails the turn ends as `Failed`, once, as before. **Changes behaviour**: with no network at all the turn fails when the attempt gives up, no longer at the moment of letting go.
+- **Every new recording before the confirmation wiped the finished sentence.** A tap, a cough with an open microphone, or the next sentence: the server got that sound instead, or none. A finished sentence now keeps its own sound (`HeldSentence`), so a press that does not become a turn no longer loses it, and neither does turning to another NPC with `LetAnswerFinish`, also in the half second that catches the last word. When the player really says something new to the same NPC before the confirmation, only the new sentence is answered, as before.
+- A press that never became a turn (while the NPC thinks, for example) no longer sends the end of the previous sentence a second time.
+- The same for a turn the server gave up on while the player was still speaking: it is handed in once.
+- An end that cannot be sent any more fails its own turn, not the one the player is speaking by then. About a sentence the player already left behind no "Connection lost" appears.
+- Sound that was kept for a lost connection is dropped with its turn. It went out in front of the next sentence.
+- A SessionStart that is cancelled because the socket closes during the send counts as not sent. It was taken for sent, and the turn waited on.
+
+### Added
+- `AudioStreamProcessor.TakeBuffer()`: hands over the buffered sound instead of sending it.
+
+### Changed
+- Perceived latency is measured from the moment the player lets go, also when the end has to wait for a connection or a confirmation. The watch on a silent backend starts at that moment too.
+- Tests: `SpeechEndWaitsForSoundTests`; the stand-ins of `PauseWhileSpeakingTests` moved to `PlayerSpeechTestBase`.
+
 ## [5.32.0] - 2026-12-30
 
 ### Changed

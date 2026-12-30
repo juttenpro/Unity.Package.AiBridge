@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Tsc.AIBridge.Audio.Capture;
 using Tsc.AIBridge.Audio.Codecs;
 using Tsc.AIBridge.Audio.Playback;
@@ -311,6 +312,20 @@ namespace Tsc.AIBridge.Audio.Processing
 
                 if (_isVerboseLogging)
                     Debug.Log($"[AudioStreamProcessor] Buffer flushed - {chunkCount} chunks sent");
+            }
+        }
+
+        /// <summary>
+        /// Hands the buffered audio to the caller instead of sending it. Buffering goes on, like after
+        /// <see cref="DiscardBuffer"/>. For a finished recording: the next one empties this buffer.
+        /// </summary>
+        public IReadOnlyList<byte[]> TakeBuffer()
+        {
+            lock (_bufferLock)
+            {
+                var taken = _audioQueue.ToArray();
+                _audioQueue.Clear();
+                return taken;
             }
         }
 

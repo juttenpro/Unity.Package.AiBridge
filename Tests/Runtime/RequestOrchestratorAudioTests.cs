@@ -966,7 +966,7 @@ namespace Tsc.AIBridge.Tests.Runtime
         ///
         /// SUCCESS CRITERIA:
         /// - _micSession exists immediately after StartAudioRequest()
-        /// - HandleRecordingStopped() sends EndOfSpeech/EndOfAudio (no "no active request" warning)
+        /// - EndOfSpeech/EndOfAudio are sent once the backend confirmed the turn (no "no active request" warning)
         /// - Backend receives transcription trigger
         ///
         /// BUSINESS IMPACT:
@@ -1009,10 +1009,16 @@ namespace Tsc.AIBridge.Tests.Runtime
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
             // This should NOT log "Recording stopped but no active request" anymore
-            // With the fix, _micSession exists so EndOfSpeech/EndOfAudio are sent
+            // With the fix, _micSession exists so EndOfSpeech/EndOfAudio are sent, once the backend knows the turn
             method?.Invoke(_orchestrator, null);
 
-            // Let queue process (gives HandleRecordingStopped async methods time to complete)
+            // Let queue process
+            yield return null;
+            Assert.AreEqual(0, _mockWebSocket.SentEndOfAudioRequests.Count,
+                "The backend does not know this turn yet: it would close the turn as an empty press.");
+
+            _mockNpcClient.MetadataHandler.ProcessMessage("{\"type\":\"SessionStarted\"}");
+            yield return null;
             yield return null;
 
             // Assert: Session still exists (was created immediately, not by queue processor)

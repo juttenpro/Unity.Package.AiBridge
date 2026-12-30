@@ -134,12 +134,21 @@ namespace Tsc.AIBridge.Core
             return result;
         }
 
-        /// <summary>The player finished speaking into this turn, also when the backend still has to hear it.</summary>
+        /// <summary>
+        /// The player finished speaking into this turn, also when the backend still has to hear it or already gave up on
+        /// the turn.
+        /// </summary>
         public void SpeechEnded(string requestId)
         {
-            if (TryGetOpen(requestId, out var turn))
+            if (TryGet(requestId, out var turn))
                 turn.SpeechEnded = true;
         }
+
+        /// <summary>
+        /// The player finished speaking into this turn, which may be over by now. A displaced turn still has to be
+        /// finished for the backend.
+        /// </summary>
+        public bool HasSpeechEnded(string requestId) => TryGet(requestId, out var turn) && turn.SpeechEnded;
 
         /// <summary>The player has not finished speaking into this turn.</summary>
         public bool IsBeingSpokenInto(string requestId) =>
